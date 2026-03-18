@@ -1,11 +1,20 @@
 package com.example.quranicthreads.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,19 +22,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,12 +45,8 @@ import com.example.quranicthreads.ui.components.AppIconButton
 import com.example.quranicthreads.ui.theme.AppType
 import com.example.quranicthreads.ui.theme.DmSansFamily
 import com.example.quranicthreads.ui.theme.LocalAppColors
-import kotlinx.coroutines.launch
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 
 // ─── SurahSelectorSheet ───────────────────────────────────────────────────────
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SurahSelectorSheet(
     visible: Boolean,
@@ -48,46 +54,72 @@ fun SurahSelectorSheet(
     onClose: () -> Unit,
     onSelect: (SurahInfo) -> Unit,
 ) {
-    if (!visible) return
-
     val C = LocalAppColors.current
-    val coroutineScope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { true },
-    )
+    val panelShape = RoundedCornerShape(24.dp)
+    val dismissInteraction = remember { MutableInteractionSource() }
+    val panelInteraction = remember { MutableInteractionSource() }
 
-    fun dismissSheet() {
-        coroutineScope.launch {
-            sheetState.hide()
-            onClose()
-        }
+    if (visible) {
+        BackHandler(onBack = onClose)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = ::dismissSheet,
-        sheetState = sheetState,
-        containerColor = C.bg,
-        contentColor = C.textPrimary,
-        scrimColor = C.bg.copy(alpha = 0.44f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 8.dp, bottom = 2.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(C.borderMid),
-            )
-        },
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = spring(stiffness = 540f, dampingRatio = 0.92f)) +
+            slideInVertically(
+                animationSpec = spring(stiffness = 540f, dampingRatio = 0.92f),
+                initialOffsetY = { -it / 3 },
+            ),
+        exit = fadeOut(animationSpec = spring(stiffness = 600f, dampingRatio = 0.96f)) +
+            slideOutVertically(
+                animationSpec = spring(stiffness = 600f, dampingRatio = 0.96f),
+                targetOffsetY = { -it / 4 },
+            ),
     ) {
-        SurahSelectorContent(
-            currentSurahNum = currentSurahNum,
-            onClose = ::dismissSheet,
-            onSelect = onSelect,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(C.bg.copy(alpha = 0.46f))
+                .clickable(
+                    interactionSource = dismissInteraction,
+                    indication = null,
+                    onClick = onClose,
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .shadow(if (C.isDark) 12.dp else 4.dp, panelShape, clip = false)
+                    .clip(panelShape)
+                    .background(C.bg)
+                    .border(1.dp, C.borderSoft, panelShape)
+                    .clickable(
+                        interactionSource = panelInteraction,
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(bottom = 8.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 720.dp)
+                    .align(Alignment.TopCenter),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .width(34.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(C.borderMid),
+                )
+                SurahSelectorContent(
+                    currentSurahNum = currentSurahNum,
+                    onClose = onClose,
+                    onSelect = onSelect,
+                )
+            }
+        }
     }
 }
 
@@ -98,8 +130,16 @@ private fun SurahSelectorContent(
     onSelect: (SurahInfo) -> Unit,
 ) {
     val C = LocalAppColors.current
-    var search     by remember { mutableStateOf("") }
-    var typeFilter by remember { mutableStateOf("All") }
+    var search by rememberSaveable { mutableStateOf("") }
+    var typeFilter by rememberSaveable { mutableStateOf("All") }
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
 
     val filtered = sampleSurahs.filter { s ->
         val matchesType   = typeFilter == "All" || s.type == typeFilter
@@ -177,7 +217,9 @@ private fun SurahSelectorContent(
                 textStyle     = AppType.bodyText.copy(color = C.textPrimary),
                 cursorBrush   = SolidColor(C.primary),
                 singleLine    = true,
-                modifier      = Modifier.weight(1f),
+                modifier      = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester),
                 decorationBox = { inner ->
                     if (search.isEmpty()) {
                         Text(
@@ -203,17 +245,32 @@ private fun SurahSelectorContent(
                 val isActive  = typeFilter == filterKey
                 val pillShape = RoundedCornerShape(20.dp)
                 val interactionSource = remember { MutableInteractionSource() }
+                val pillBg by animateColorAsState(
+                    targetValue = if (isActive) C.primaryDim else Color.Transparent,
+                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.9f),
+                    label = "surahFilterBg",
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (isActive) C.primary else C.border,
+                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.9f),
+                    label = "surahFilterBorder",
+                )
+                val pillText by animateColorAsState(
+                    targetValue = if (isActive) C.primaryText else C.textSecondary,
+                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.9f),
+                    label = "surahFilterText",
+                )
 
                 Text(
                     text  = label,
                     style = AppType.secondaryText.copy(fontWeight = FontWeight.Medium),
-                    color = if (isActive) C.primaryText else C.textSecondary,
+                    color = pillText,
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(if (isActive) C.primaryDim else Color.Transparent)
+                        .background(pillBg)
                         .border(
                             width = 1.5.dp,
-                            color = if (isActive) C.primary else C.border,
+                            color = pillBorder,
                             shape = pillShape,
                         )
                         .clickable(interactionSource = interactionSource, indication = null) {
@@ -229,6 +286,7 @@ private fun SurahSelectorContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 15.dp),
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             juzGroups.forEach { (juz, surahs) ->
@@ -279,29 +337,25 @@ private fun SurahRow(surah: SurahInfo, isCurrent: Boolean, onClick: () -> Unit) 
     val C     = LocalAppColors.current
     val shape = RoundedCornerShape(14.dp)
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressedScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.989f else 1f,
-        label = "surahRowPressedScale",
+    val rowBg by animateColorAsState(
+        targetValue = if (isCurrent) C.surfaceRaised.copy(alpha = if (C.isDark) 0.42f else 0.55f) else Color.Transparent,
+        animationSpec = spring(stiffness = 620f, dampingRatio = 0.9f),
+        label = "surahRowBg",
     )
-    val pressedAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.985f else 1f,
-        label = "surahRowPressedAlpha",
+    val rowBorder by animateColorAsState(
+        targetValue = if (isCurrent) C.border.copy(alpha = if (C.isDark) 0.32f else 0.45f) else Color.Transparent,
+        animationSpec = spring(stiffness = 620f, dampingRatio = 0.9f),
+        label = "surahRowBorder",
     )
 
     Row(
         modifier = Modifier
-            .graphicsLayer {
-                scaleX = pressedScale
-                scaleY = pressedScale
-                alpha = pressedAlpha
-            }
             .fillMaxWidth()
             .clip(shape)
-            .background(if (isCurrent) C.surfaceRaised.copy(alpha = if (C.isDark) 0.42f else 0.55f) else Color.Transparent)
+            .background(rowBg)
             .border(
                 width = 1.dp,
-                color = if (isCurrent) C.border.copy(alpha = if (C.isDark) 0.32f else 0.45f) else Color.Transparent,
+                color = rowBorder,
                 shape = shape,
             )
             .clickable(interactionSource = interactionSource, indication = null) { onClick() }

@@ -15,6 +15,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 class QuranAudioRepository(
     private val context: Context,
@@ -33,9 +35,12 @@ class QuranAudioRepository(
     ): ChapterAudioMetadata = withContext(Dispatchers.IO) {
         val cacheKey = "${reciter.id}:$surahNumber"
         metadataMutex.withLock {
-            chapterMetadataCache[cacheKey] ?: loadLocalChapterMetadata(reciter, surahNumber) ?: fetchChapterAudio(reciter, surahNumber).also {
-                chapterMetadataCache[cacheKey] = it
-            }
+            chapterMetadataCache[cacheKey]
+                ?: loadLocalChapterMetadata(reciter, surahNumber)
+                ?: fetchChapterAudio(reciter, surahNumber).also {
+                    chapterMetadataCache[cacheKey] = it
+                    persistChapterMetadata(it)
+                }
         }
     }
 
@@ -98,7 +103,11 @@ class QuranAudioRepository(
     ): SurahDownloadState = withContext(Dispatchers.IO) {
         val key = downloadKey(reciter.id, surahNumber)
         val activeState = surahDownloadStates.value[key]
-        if (activeState is SurahDownloadState.Downloading || activeState is SurahDownloadState.Failed) {
+        if (
+            activeState is SurahDownloadState.Downloading ||
+            activeState is SurahDownloadState.Failed ||
+            activeState is SurahDownloadState.Queued
+        ) {
             return@withContext activeState
         }
 
@@ -107,8 +116,8 @@ class QuranAudioRepository(
             return@withContext SurahDownloadState.Downloaded
         }
 
-        val metadata = runCatching { getChapterAudio(reciter, surahNumber) }.getOrNull()
-        val resolvedState = if (metadata != null && isChapterCached(metadata)) {
+        val localMetadata = loadLocalChapterMetadata(reciter, surahNumber)
+        val resolvedState = if (localMetadata != null && isChapterCached(localMetadata)) {
             writeCompletionMarker(reciter.id, surahNumber)
             SurahDownloadState.Downloaded
         } else {
@@ -123,7 +132,10 @@ class QuranAudioRepository(
         surahNumber: Int,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val existingState = currentDownloadState(reciter.id, surahNumber)
-            if (existingState is SurahDownloadState.Downloading || existingState is SurahDownloadState.Downloaded) {
+        if (
+            existingState is SurahDownloadState.Downloading ||
+            existingState is SurahDownloadState.Downloaded
+        ) {
             return@withContext Result.success(Unit)
         }
 
@@ -161,6 +173,60 @@ class QuranAudioRepository(
             "Resolved local playback file verseKey=$verseKey reciter=${metadata.reciter.name}(${metadata.reciter.id}) mode=${metadata.mode} path=${file.absolutePath}",
         )
         return file
+    }
+
+    suspend fun refreshChapterAudio(
+        reciter: AudioReciterUiModel,
+        surahNumber: Int,
+    ): ChapterAudioMetadata = withContext(Dispatchers.IO) {
+        val cacheKey = "${reciter.id}:$surahNumber"
+        val metadata = fetchChapterAudio(reciter, surahNumber)
+        metadataMutex.withLock {
+            chapterMetadataCache[cacheKey] = metadata
+        }
+        persistChapterMetadata(metadata)
+        metadata
+    }
+
+    suspend fun ensurePlaybackFile(
+        metadata: ChapterAudioMetadata,
+        verseKey: String,
+    ): File = withContext(Dispatchers.IO) {
+        when (metadata.mode) {
+            PlaybackMode.FullSurah -> {
+                if (!metadata.localSurahFile.exists()) {
+                    val audioUrl = metadata.audioUrl ?: error("Missing surah audio URL.")
+                    downloadToFile(audioUrl, metadata.localSurahFile)
+                }
+                metadata.localSurahFile
+            }
+
+            PlaybackMode.VerseByVerse -> {
+                val file = verseAudioFile(metadata.reciter.id, metadata.surahNumber, verseKey)
+                if (!file.exists()) {
+                    val verseUrl = metadata.verseAudioUrls[verseKey]
+                        ?: error("Missing verse audio URL for $verseKey.")
+                    downloadToFile(verseUrl, file)
+                }
+                file
+            }
+        }
+    }
+
+    fun wordPlaybackSource(metadata: ChapterAudioMetadata): String? {
+        return when {
+            metadata.localSurahFile.exists() -> metadata.localSurahFile.absolutePath
+            !metadata.audioUrl.isNullOrBlank() -> metadata.audioUrl
+            else -> null
+        }
+    }
+
+    suspend fun getVerseWords(verseKey: String): List<VerseWordAudioMetadata> = withContext(Dispatchers.IO) {
+        verseWordsMutex.withLock {
+            verseWordCache[verseKey] ?: fetchVerseWords(verseKey).also {
+                verseWordCache[verseKey] = it
+            }
+        }
     }
 
     private fun fetchSupportedReciters(): List<AudioReciterUiModel> {
@@ -209,10 +275,11 @@ class QuranAudioRepository(
             .takeIf { it.isNotBlank() }
             ?.let(::resolveAudioUrl)
         val timestamps = parseTimestamps(audioFile)
+        val wordSegments = parseWordSegments(audioFile)
         val verseUrls = fetchVerseAudioUrls(reciter.id, surahNumber)
         Log.d(
             TAG,
-            "Metadata fetched reciter=${reciter.name}(${reciter.id}) surah=$surahNumber fullAudioUrl=$fullAudioUrl timestamps=${timestamps.size} verseUrls=${verseUrls.size}",
+            "Metadata fetched reciter=${reciter.name}(${reciter.id}) surah=$surahNumber fullAudioUrl=$fullAudioUrl timestamps=${timestamps.size} wordSegments=${wordSegments.size} verseUrls=${verseUrls.size}",
         )
 
         // Prefer verse-by-verse playback when available so ayah playback always starts
@@ -224,6 +291,7 @@ class QuranAudioRepository(
                 mode = PlaybackMode.VerseByVerse,
                 audioUrl = fullAudioUrl,
                 timestamps = timestamps,
+                wordSegments = wordSegments,
                 verseAudioUrls = verseUrls,
                 localSurahFile = surahAudioFile(reciter.id, surahNumber),
             )
@@ -236,6 +304,7 @@ class QuranAudioRepository(
                 mode = PlaybackMode.FullSurah,
                 audioUrl = fullAudioUrl,
                 timestamps = timestamps,
+                wordSegments = wordSegments,
                 verseAudioUrls = emptyMap(),
                 localSurahFile = surahAudioFile(reciter.id, surahNumber),
             )
@@ -248,6 +317,7 @@ class QuranAudioRepository(
                 mode = PlaybackMode.FullSurah,
                 audioUrl = fullAudioUrl,
                 timestamps = emptyMap(),
+                wordSegments = wordSegments,
                 verseAudioUrls = emptyMap(),
                 localSurahFile = surahAudioFile(reciter.id, surahNumber),
             )
@@ -288,6 +358,26 @@ class QuranAudioRepository(
         return urlsByVerse
     }
 
+    private fun fetchVerseWords(verseKey: String): List<VerseWordAudioMetadata> {
+        val json = getJson(
+            "$workerBaseUrl/proxy/content/api/v4/verses/by_key/$verseKey?words=true&word_fields=text_uthmani",
+        )
+        val words = json.optJSONObject("verse")?.optJSONArray("words") ?: return emptyList()
+        return buildList {
+            for (index in 0 until words.length()) {
+                val item = words.optJSONObject(index) ?: continue
+                add(
+                    VerseWordAudioMetadata(
+                        position = item.optInt("position"),
+                        textUthmani = item.optString("text_uthmani").ifBlank { item.optString("text") },
+                        audioUrl = item.optString("audio_url").takeIf { it.isNotBlank() }?.let(::resolveAudioUrl),
+                        charTypeName = item.optString("char_type_name"),
+                    ),
+                )
+            }
+        }
+    }
+
     private fun parseTimestamps(audioFile: JSONObject?): Map<String, Long> {
         val timestamps = audioFile?.optJSONArray("timestamps") ?: return emptyMap()
         return buildMap {
@@ -300,6 +390,31 @@ class QuranAudioRepository(
         }
     }
 
+    private fun parseWordSegments(audioFile: JSONObject?): Map<String, Map<Int, WordTiming>> {
+        val timestamps = audioFile?.optJSONArray("timestamps") ?: return emptyMap()
+        return buildMap {
+            for (index in 0 until timestamps.length()) {
+                val item = timestamps.optJSONObject(index) ?: continue
+                val verseKey = item.optString("verse_key")
+                if (verseKey.isBlank()) continue
+                val rawSegments = item.optJSONArray("segments") ?: continue
+                val verseSegments = linkedMapOf<Int, WordTiming>()
+                for (segmentIndex in 0 until rawSegments.length()) {
+                    val rawSegment = rawSegments.optJSONArray(segmentIndex) ?: continue
+                    if (rawSegment.length() < 3) continue
+                    val wordIndex = rawSegment.optInt(0)
+                    val startMs = rawSegment.optLong(1)
+                    val endMs = rawSegment.optLong(2)
+                    if (wordIndex <= 0 || endMs <= startMs) continue
+                    verseSegments[wordIndex] = WordTiming(startMs = startMs, endMs = endMs)
+                }
+                if (verseSegments.isNotEmpty()) {
+                    put(verseKey, verseSegments)
+                }
+            }
+        }
+    }
+
     private fun getJson(url: String): JSONObject {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
@@ -308,7 +423,12 @@ class QuranAudioRepository(
         connection.setRequestProperty("Accept", "application/json")
 
         return try {
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val responseCode = connection.responseCode
+            val stream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (responseCode !in 200..299) {
+                error(body.ifBlank { "Audio request failed with code $responseCode." })
+            }
             JSONObject(body)
         } finally {
             connection.disconnect()
@@ -324,6 +444,11 @@ class QuranAudioRepository(
         connection.readTimeout = 60_000
 
         try {
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                error(errorBody.ifBlank { "Audio download failed with code $responseCode." })
+            }
             val totalBytes = connection.contentLengthLong.takeIf { it > 0 } ?: -1L
             connection.inputStream.use { input ->
                 tempFile.outputStream().use { output ->
@@ -340,8 +465,7 @@ class QuranAudioRepository(
                     }
                 }
             }
-            if (destination.exists()) destination.delete()
-            tempFile.renameTo(destination)
+            moveFileAtomically(tempFile, destination)
             onProgress(100)
         } finally {
             connection.disconnect()
@@ -380,6 +504,7 @@ class QuranAudioRepository(
     private fun persistChapterMetadata(metadata: ChapterAudioMetadata) {
         val file = chapterMetadataFile(metadata.reciter.id, metadata.surahNumber)
         file.parentFile?.mkdirs()
+        val tempFile = File(file.parentFile, "${file.name}.tmp")
         val json = JSONObject().apply {
             put("reciterId", metadata.reciter.id)
             put("reciterName", metadata.reciter.name)
@@ -391,22 +516,57 @@ class QuranAudioRepository(
                     put(verseKey, timestamp)
                 }
             })
+            put("wordSegments", JSONObject().apply {
+                metadata.wordSegments.forEach { (verseKey, segments) ->
+                    put(verseKey, JSONObject().apply {
+                        segments.forEach { (wordIndex, timing) ->
+                            put(wordIndex.toString(), JSONObject().apply {
+                                put("startMs", timing.startMs)
+                                put("endMs", timing.endMs)
+                            })
+                        }
+                    })
+                }
+            })
             put("verseAudioUrls", JSONObject().apply {
                 metadata.verseAudioUrls.forEach { (verseKey, url) ->
                     put(verseKey, url)
                 }
             })
         }
-        file.writeText(json.toString())
+        tempFile.writeText(json.toString())
+        moveFileAtomically(tempFile, file)
+    }
+
+    private fun moveFileAtomically(source: File, destination: File) {
+        destination.parentFile?.mkdirs()
+        runCatching {
+            Files.move(
+                source.toPath(),
+                destination.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        }.recoverCatching {
+            Files.move(
+                source.toPath(),
+                destination.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }.getOrElse { error ->
+            if (source.exists() && !source.delete()) {
+                source.deleteOnExit()
+            }
+            throw error
+        }
     }
 
     private fun loadLocalChapterMetadata(
         reciter: AudioReciterUiModel,
         surahNumber: Int,
     ): ChapterAudioMetadata? {
-        val marker = completionMarkerFile(reciter.id, surahNumber)
         val metadataFile = chapterMetadataFile(reciter.id, surahNumber)
-        if (!marker.exists() || !metadataFile.exists()) return null
+        if (!metadataFile.exists()) return null
 
         return runCatching {
             val json = JSONObject(metadataFile.readText())
@@ -416,6 +576,7 @@ class QuranAudioRepository(
                 mode = PlaybackMode.valueOf(json.optString("mode", PlaybackMode.FullSurah.name)),
                 audioUrl = json.optString("audioUrl").takeIf { it.isNotBlank() },
                 timestamps = json.optJSONObject("timestamps").toLongMap(),
+                wordSegments = json.optJSONObject("wordSegments").toWordSegmentsMap(),
                 verseAudioUrls = json.optJSONObject("verseAudioUrls").toStringMap(),
                 localSurahFile = surahAudioFile(reciter.id, surahNumber),
             )
@@ -426,6 +587,10 @@ class QuranAudioRepository(
         _surahDownloadStates.update { current ->
             current + (downloadKey(reciterId, surahNumber) to state)
         }
+    }
+
+    fun markQueued(reciterId: Int, surahNumber: Int, position: Int) {
+        setDownloadState(reciterId, surahNumber, SurahDownloadState.Queued(position))
     }
 
     private fun downloadKey(reciterId: Int, surahNumber: Int): String = "$reciterId:$surahNumber"
@@ -452,6 +617,31 @@ class QuranAudioRepository(
         return mapped
     }
 
+    private fun JSONObject?.toWordSegmentsMap(): Map<String, Map<Int, WordTiming>> {
+        val source = this ?: return emptyMap()
+        val verseKeys = source.keys()
+        val mapped = linkedMapOf<String, Map<Int, WordTiming>>()
+        while (verseKeys.hasNext()) {
+            val verseKey = verseKeys.next()
+            val verseObject = source.optJSONObject(verseKey) ?: continue
+            val wordKeys = verseObject.keys()
+            val wordMap = linkedMapOf<Int, WordTiming>()
+            while (wordKeys.hasNext()) {
+                val wordKey = wordKeys.next()
+                val wordIndex = wordKey.toIntOrNull() ?: continue
+                val timing = verseObject.optJSONObject(wordKey) ?: continue
+                val startMs = timing.optLong("startMs")
+                val endMs = timing.optLong("endMs")
+                if (endMs <= startMs) continue
+                wordMap[wordIndex] = WordTiming(startMs = startMs, endMs = endMs)
+            }
+            if (wordMap.isNotEmpty()) {
+                mapped[verseKey] = wordMap
+            }
+        }
+        return mapped
+    }
+
     private fun resolveAudioUrl(rawUrl: String): String {
         return when {
             rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
@@ -466,9 +656,25 @@ class QuranAudioRepository(
         val mode: PlaybackMode,
         val audioUrl: String?,
         val timestamps: Map<String, Long>,
+        val wordSegments: Map<String, Map<Int, WordTiming>>,
         val verseAudioUrls: Map<String, String>,
         val localSurahFile: File,
     )
+
+    data class WordTiming(
+        val startMs: Long,
+        val endMs: Long,
+    )
+
+    data class VerseWordAudioMetadata(
+        val position: Int,
+        val textUthmani: String,
+        val audioUrl: String?,
+        val charTypeName: String,
+    ) {
+        val isWord: Boolean
+            get() = charTypeName.equals("word", ignoreCase = true)
+    }
 
     enum class PlaybackMode {
         FullSurah,
@@ -477,6 +683,7 @@ class QuranAudioRepository(
 
     sealed interface SurahDownloadState {
         data object NotDownloaded : SurahDownloadState
+        data class Queued(val position: Int) : SurahDownloadState
         data class Downloading(val progressPercent: Int) : SurahDownloadState
         data object Downloaded : SurahDownloadState
         data class Failed(val message: String) : SurahDownloadState
@@ -551,8 +758,10 @@ class QuranAudioRepository(
 
         val recitersMutex = Mutex()
         val metadataMutex = Mutex()
+        val verseWordsMutex = Mutex()
         var cachedReciters: List<AudioReciterUiModel>? = null
         val chapterMetadataCache = mutableMapOf<String, ChapterAudioMetadata>()
+        val verseWordCache = mutableMapOf<String, List<VerseWordAudioMetadata>>()
         val _surahDownloadStates = MutableStateFlow<Map<String, SurahDownloadState>>(emptyMap())
     }
 }

@@ -10,8 +10,9 @@ import androidx.room.PrimaryKey
 )
 data class ReflectionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
-    val surahNumber: Int,
-    val ayahNumber: Int,
+    val surahNumber: Int?,
+    val ayahNumber: Int?,
+    val title: String = "",
     val content: String,
     val createdAt: Long,
     val updatedAt: Long,

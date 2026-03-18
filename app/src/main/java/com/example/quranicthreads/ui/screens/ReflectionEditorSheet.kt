@@ -52,6 +52,7 @@ fun ReflectionEditorSheet(
     state: ReflectionEditorUiState,
     availableTags: List<TagUiModel>,
     onDismiss: () -> Unit,
+    onTitleChanged: (String) -> Unit,
     onContentChanged: (String) -> Unit,
     onSave: () -> Unit,
     onOpenTagSheet: () -> Unit,
@@ -142,14 +143,49 @@ fun ReflectionEditorSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${state.surahName} ${state.surahNumber}:${state.ayahNumber}",
+                        text = if (state.isStandalone) {
+                            "Standalone reflection"
+                        } else {
+                            "${state.surahName} ${state.surahNumber}:${state.ayahNumber}"
+                        },
                         style = AppType.cardSubtitle,
                         color = C.textPrimary,
                     )
-                    Pill(label = if (state.reflectionId == null) "New" else "Editing")
+                    Pill(label = state.typeLabel())
                 }
 
                 Spacer(Modifier.height(10.dp))
+
+                if (state.isStandalone) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(C.surfaceRaised)
+                            .border(1.dp, C.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        BasicTextField(
+                            value = state.title,
+                            onValueChange = onTitleChanged,
+                            textStyle = AppType.cardSubtitle.copy(color = C.textPrimary),
+                            cursorBrush = SolidColor(C.primary),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { innerTextField ->
+                                if (state.title.isBlank()) {
+                                    Text(
+                                        text = "Title",
+                                        style = AppType.cardSubtitle,
+                                        color = C.textMuted,
+                                    )
+                                }
+                                innerTextField()
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                }
 
                 Box(
                     modifier = Modifier
@@ -176,7 +212,11 @@ fun ReflectionEditorSheet(
                             decorationBox = { innerTextField ->
                                 if (state.content.isBlank()) {
                                     Text(
-                                        text = "Write your reflection for this ayah...",
+                                        text = if (state.isStandalone) {
+                                            "Write your standalone reflection..."
+                                        } else {
+                                            "Write your reflection for this ayah..."
+                                        },
                                         style = AppType.bodyText,
                                         color = C.textMuted,
                                     )
@@ -254,7 +294,7 @@ fun ReflectionEditorSheet(
                     Spacer(Modifier.width(8.dp))
                     AppButton(
                         label = if (state.isSaving) "Saving..." else "Save",
-                        variant = BtnVariant.Filled,
+                        variant = BtnVariant.Ghost,
                         small = true,
                         verticalPadding = 6.dp,
                         horizontalPadding = 13.dp,
@@ -282,4 +322,9 @@ fun ReflectionEditorSheet(
         onCancelDeleteTag = onCancelDeleteTag,
         onConfirmDeleteTag = onConfirmDeleteTag,
     )
+}
+
+private fun ReflectionEditorUiState.typeLabel(): String {
+    val status = if (reflectionId == null) "New" else "Editing"
+    return if (isStandalone) "$status · Standalone" else "$status · Ayah"
 }

@@ -6,6 +6,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.googlefonts.Font
 import androidx.compose.ui.text.googlefonts.GoogleFont
 import com.example.quranicthreads.data.model.ArabicFontSizeOption
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.example.quranicthreads.R
 
@@ -66,4 +68,6 @@ object AppType {
     val arabicSurahName = androidx.compose.ui.text.TextStyle(fontFamily = AmiriFamily, fontWeight = FontWeight.Normal, fontSize = 20.sp)
 
     fun arabicAyah(size: ArabicFontSizeOption) = arabicAyah.copy(fontSize = size.textSize)
+    fun arabicAyah(size: TextUnit): TextStyle = arabicAyah.copy(fontSize = size)
+    fun translationBody(size: TextUnit): TextStyle = bodyText.copy(fontSize = size)
 }

@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,13 +28,17 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,9 +47,12 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import com.example.quranicthreads.data.model.SurahInfo
+import com.example.quranicthreads.data.model.StudyLinkedNoteReference
 import com.example.quranicthreads.data.audio.QuranAudioNotificationService
 import com.example.quranicthreads.data.audio.QuranAudioPlayerRegistry
+import com.example.quranicthreads.data.repository.StudyRepository
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -52,18 +61,22 @@ import com.example.quranicthreads.ui.components.AppIconButton
 import com.example.quranicthreads.ui.components.AyahCard
 import com.example.quranicthreads.ui.components.AppCard
 import com.example.quranicthreads.ui.components.QuranMiniPlayer
+import com.example.quranicthreads.ui.components.QuranWordDetailsSheet
 import com.example.quranicthreads.ui.components.StudyConfirmDialog
 import com.example.quranicthreads.ui.components.StudySearchSheet
 import com.example.quranicthreads.ui.components.buildArabicText
 import com.example.quranicthreads.ui.theme.AppType
 import com.example.quranicthreads.ui.theme.LocalAppColors
 import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.launch
 
 @Composable
 fun QuranScreen(
     viewModel: QuranReaderViewModel,
     reflectionsViewModel: ReflectionsViewModel,
+    studyRepository: StudyRepository,
     onOpenSettings: () -> Unit,
+    onOpenStudyNote: (Long, Long?, Long) -> Unit,
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
@@ -74,17 +87,28 @@ fun QuranScreen(
     val bookmarkFlow = remember(uiState.selectedSurah.num) {
         reflectionsViewModel.observeBookmarksForSurah(uiState.selectedSurah.num)
     }
+    val linkedStudyNotesFlow = remember(uiState.selectedSurah.num) {
+        studyRepository.observeLinkedNotesForSurah(uiState.selectedSurah.num)
+    }
     val reflectionsByAyah by reflectionFlow
         .collectAsState(initial = emptyMap())
     val bookmarkedAyahs by bookmarkFlow.collectAsState(initial = emptySet())
+    val linkedStudyNotesByAyah by linkedStudyNotesFlow.collectAsState(initial = emptyMap())
     val C = LocalAppColors.current
     var showSelector by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var selectedAyahActions by remember { mutableStateOf<AyahActionsUi?>(null) }
-    val arabicStyle = remember(uiState.settings.fontSize) { AppType.arabicAyah(uiState.settings.fontSize) }
+    var linkedNotesSheetState by remember { mutableStateOf<Pair<Int, List<StudyLinkedNoteReference>>?>(null) }
+    val arabicStyle = remember(uiState.settings.arabicFontPercent) {
+        AppType.arabicAyah(uiState.settings.arabicTextSize)
+    }
+    val translationStyle = remember(uiState.settings.translationFontPercent) {
+        AppType.translationBody(uiState.settings.translationTextSize)
+    }
     val searchQuery by viewModel.quranSearchQuery.collectAsState()
     val searchResults by viewModel.quranSearchResults.collectAsState()
-    val hasBismillahHeader = uiState.selectedSurah.num != 1 && uiState.selectedSurah.num != 9
+    val wordPopupState by viewModel.wordPopupUiState.collectAsState()
+    val hasBismillahHeader = uiState.selectedSurah.num != 9
     val initialListIndex = remember(uiState.selectedSurah.num, uiState.restoredAyah, hasBismillahHeader) {
         ((uiState.restoredAyah - 1).coerceAtLeast(0) + if (hasBismillahHeader) 1 else 0)
     }
@@ -141,6 +165,19 @@ fun QuranScreen(
         }
     }
 
+    LaunchedEffect(
+        uiState.selectedSurah.num,
+        uiState.settings.tajweedEnabled,
+        uiState.ayahs.map { it.verseKey to it.arabicText },
+    ) {
+        if (uiState.settings.tajweedEnabled) {
+            viewModel.prefetchTajweedForSurah(
+                surahNumber = uiState.selectedSurah.num,
+                ayahs = uiState.ayahs,
+            )
+        }
+    }
+
     LaunchedEffect(uiState.playingVerseKey, uiState.selectedSurah.num, uiState.ayahs.size, hasBismillahHeader) {
         val playingVerseKey = uiState.playingVerseKey ?: return@LaunchedEffect
         val ayahIndex = uiState.ayahs.indexOfFirst { it.verseKey == playingVerseKey }
@@ -175,6 +212,10 @@ fun QuranScreen(
                 subtitle = QuranAudioPlayerRegistry.notificationSubtitle,
             )
         }
+    }
+
+    LaunchedEffect(viewModel, context) {
+        viewModel.preloadWordRoots(context.applicationContext)
     }
 
     Box(
@@ -212,6 +253,14 @@ fun QuranScreen(
                     if (index == 0 || previousPageNumber != ayah.pageNumber) {
                         PageMarker(pageNumber = ayah.pageNumber)
                     }
+                    LaunchedEffect(ayah.verseKey, ayah.arabicText, uiState.settings.tajweedEnabled) {
+                        if (uiState.settings.tajweedEnabled && ayah.tajweedAnnotations.isEmpty()) {
+                            viewModel.ensureTajweedLoaded(
+                                verseKey = ayah.verseKey,
+                                localText = ayah.arabicText,
+                            )
+                        }
+                    }
                     val reflectionPreview = reflectionsByAyah[ayah.ayahNumber]?.preview.orEmpty()
                     val renderedArabic = remember(
                         ayah.verseKey,
@@ -231,6 +280,7 @@ fun QuranScreen(
                         ayahNumber = ayah.ayahNumber,
                         arabicText = renderedArabic,
                         arabicStyle = arabicStyle,
+                        translationStyle = translationStyle,
                         translation = ayah.translation,
                         showTranslation = uiState.settings.showTranslation,
                         tafsir = ayah.tafsir,
@@ -240,6 +290,7 @@ fun QuranScreen(
                         selectedTafsirSourceId = ayah.selectedTafsirSourceId,
                         isTafsirTextExpanded = ayah.isTafsirTextExpanded,
                         reflectionPreview = reflectionPreview,
+                        linkedStudyNoteCount = linkedStudyNotesByAyah[ayah.ayahNumber].orEmpty().size,
                         isBookmarked = ayah.ayahNumber in bookmarkedAyahs,
                         isAudioPlaying = ayah.isAudioPlaying,
                         isAudioLoading = ayah.isAudioLoading,
@@ -269,6 +320,12 @@ fun QuranScreen(
                                 hasTags = reflection?.tags?.isNotEmpty() == true,
                             )
                         },
+                        onOpenLinkedStudyNotes = {
+                            val linkedNotes = linkedStudyNotesByAyah[ayah.ayahNumber].orEmpty()
+                            if (linkedNotes.isNotEmpty()) {
+                                linkedNotesSheetState = ayah.ayahNumber to linkedNotes
+                            }
+                        },
                         onToggleTafsir = { viewModel.toggleTafsir(ayah.verseKey) },
                         onSelectTafsirSource = { sourceId ->
                             viewModel.selectTafsirSource(ayah.verseKey, sourceId)
@@ -284,6 +341,16 @@ fun QuranScreen(
                                 ayahNumber = ayah.ayahNumber,
                             )
                         },
+                        onTapArabicWord = { wordIndex, wordText ->
+                            viewModel.onArabicWordTapped(
+                                context = context.applicationContext,
+                                surahNumber = uiState.selectedSurah.num,
+                                ayahNumber = ayah.ayahNumber,
+                                wordIndex = wordIndex,
+                                arabicWord = wordText,
+                                verseText = ayah.arabicText,
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -291,6 +358,12 @@ fun QuranScreen(
                 item { Spacer(Modifier.height(if (miniPlayer != null) 172.dp else 16.dp)) }
             }
         }
+
+        QuranWordDetailsSheet(
+            state = wordPopupState,
+            onDismiss = viewModel::dismissWordPopup,
+            onPlayWordAudio = viewModel::toggleWordAudioPlayback,
+        )
 
         miniPlayer?.let { player ->
             QuranMiniPlayer(
@@ -310,6 +383,38 @@ fun QuranScreen(
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 15.dp, vertical = 12.dp),
             )
+        }
+
+        uiState.audioStatusMessage?.let { message ->
+            AppCard(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 15.dp,
+                        end = 15.dp,
+                        bottom = if (miniPlayer != null) 122.dp else 20.dp,
+                    )
+                    .fillMaxWidth(),
+                accentColor = if (uiState.audioStatusIsError) Color(0x40D97070) else C.accentBar,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = message,
+                        style = AppType.bodyText,
+                        color = if (uiState.audioStatusIsError) Color(0xFFFFD5D5) else C.textPrimary,
+                    )
+                    Text(
+                        text = "Dismiss",
+                        style = AppType.secondaryText,
+                        color = C.textSecondary,
+                        modifier = Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = viewModel::dismissAudioStatus,
+                        ),
+                    )
+                }
+            }
         }
 
         ReciterPickerSheet(
@@ -532,6 +637,20 @@ fun QuranScreen(
                 }
             },
         )
+
+        linkedNotesSheetState?.let { linkedState ->
+            val ayahNumber = linkedState.first
+            val linkedNotes = linkedState.second
+            StudyLinkedNotesSheet(
+                ayahReference = "${uiState.selectedSurah.name} ${uiState.selectedSurah.num}:$ayahNumber",
+                notes = linkedNotes,
+                onDismiss = { linkedNotesSheetState = null },
+                onOpenNote = { note ->
+                    linkedNotesSheetState = null
+                    onOpenStudyNote(note.collectionId, note.sectionId, note.noteId)
+                },
+            )
+        }
     }
 }
 
@@ -583,7 +702,7 @@ private fun PageMarker(pageNumber: Int) {
         Text(
             text = "Page $pageNumber",
             style = AppType.secondaryText,
-            color = C.textMuted,
+            color = C.textSecondary,
         )
         HorizontalDivider(
             modifier = Modifier.weight(1f),
@@ -689,5 +808,79 @@ private fun BismillahHeader(surahName: String, surahArabic: String) {
         Spacer(Modifier.height(8.dp))
         HorizontalDivider(color = C.dividerLine, thickness = 1.dp)
         Spacer(Modifier.height(14.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StudyLinkedNotesSheet(
+    ayahReference: String,
+    notes: List<StudyLinkedNoteReference>,
+    onDismiss: () -> Unit,
+    onOpenNote: (StudyLinkedNoteReference) -> Unit,
+) {
+    val c = LocalAppColors.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun dismiss() {
+        scope.launch {
+            sheetState.hide()
+            onDismiss()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = ::dismiss,
+        sheetState = sheetState,
+        containerColor = c.surface,
+        contentColor = c.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 15.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Linked Notes",
+                style = AppType.cardTitle,
+                color = c.textPrimary,
+            )
+            Text(
+                text = ayahReference,
+                style = AppType.secondaryText,
+                color = c.textSecondary,
+            )
+            notes.forEach { note ->
+                AppCard(
+                    onClick = { onOpenNote(note) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = note.noteTitle,
+                            style = AppType.cardSubtitle,
+                            color = c.textPrimary,
+                        )
+                        Text(
+                            text = note.parentLabel,
+                            style = AppType.smallText,
+                            color = c.sectionLabel,
+                        )
+                        if (note.preview.isNotBlank()) {
+                            Text(
+                                text = note.preview,
+                                style = AppType.secondaryText,
+                                color = c.textBody,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }

@@ -41,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.quranicthreads.data.audio.QuranAudioDownloadService
 import com.example.quranicthreads.data.model.AudioReciterUiModel
 import com.example.quranicthreads.data.model.SurahInfo
 import com.example.quranicthreads.data.model.quranCatalog
@@ -63,6 +65,7 @@ fun AudioDownloadsSheet(
     if (!visible) return
 
     val C = LocalAppColors.current
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
@@ -249,9 +252,11 @@ fun AudioDownloadsSheet(
                             surah = surah,
                             state = state,
                             onDownload = {
-                                coroutineScope.launch {
-                                    audioRepository.downloadSurah(reciter, surah.num)
-                                }
+                                QuranAudioDownloadService.startDownload(
+                                    context = context.applicationContext,
+                                    reciter = reciter,
+                                    surahNumber = surah.num,
+                                )
                             },
                         )
                     }
@@ -377,6 +382,23 @@ private fun SurahDownloadRow(
                         contentDescription = "Download surah",
                         tint = C.textSecondary,
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            is QuranAudioRepository.SurahDownloadState.Queued -> {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(C.primaryDim)
+                        .border(1.dp, C.primaryBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Queued ${state.position}",
+                        style = AppType.actionPill,
+                        color = C.primaryText,
                     )
                 }
             }

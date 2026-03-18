@@ -9,19 +9,64 @@ enum class ArabicFontSizeOption(val label: String, val textSize: TextUnit) {
     M("M", 26.sp),
     L("L", 30.sp),
     XL("XL", 34.sp),
+    ;
+
+    companion object {
+        fun fromPercent(percent: Int): ArabicFontSizeOption {
+            return when {
+                percent < 78 -> XS
+                percent < 93 -> S
+                percent < 108 -> M
+                percent < 123 -> L
+                else -> XL
+            }
+        }
+    }
 }
 
 data class ReaderSettings(
-    val fontSize: ArabicFontSizeOption = ArabicFontSizeOption.M,
+    val arabicFontPercent: Int = DEFAULT_FONT_PERCENT,
+    val translationFontPercent: Int = DEFAULT_FONT_PERCENT,
     val showTranslation: Boolean = true,
     val tajweedEnabled: Boolean = true,
-)
+) {
+    val fontSize: ArabicFontSizeOption
+        get() = ArabicFontSizeOption.fromPercent(arabicFontPercent)
+
+    val arabicTextSize: TextUnit
+        get() = (26f * arabicFontPercent / 100f).sp
+
+    val translationTextSize: TextUnit
+        get() = (13f * translationFontPercent / 100f).sp
+
+    companion object {
+        const val MIN_FONT_PERCENT = 70
+        const val MAX_FONT_PERCENT = 140
+        const val DEFAULT_FONT_PERCENT = 100
+
+        fun clampPercent(percent: Int): Int {
+            return percent.coerceIn(MIN_FONT_PERCENT, MAX_FONT_PERCENT)
+        }
+    }
+}
 
 data class TajweedAnnotation(
     val start: Int,
     val end: Int,
     val rule: String,
 )
+
+data class TajweedDownloadUiState(
+    val isCacheReady: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadedCount: Int = 0,
+    val totalCount: Int = 0,
+    val shouldPromptDownload: Boolean = false,
+    val hasRequestedFullDownload: Boolean = false,
+) {
+    val progressPercent: Int
+        get() = if (totalCount <= 0) 0 else ((downloadedCount * 100f) / totalCount).toInt().coerceIn(0, 100)
+}
 
 data class AyahContent(
     val verseKey: String,
@@ -97,6 +142,8 @@ data class QuranReaderUiState(
     val miniPlayer: AudioMiniPlayerUiState? = null,
     val isLoadingReciters: Boolean = false,
     val audioLoadingVerseKey: String? = null,
+    val audioStatusMessage: String? = null,
+    val audioStatusIsError: Boolean = false,
     val isLoading: Boolean = true,
 )
 

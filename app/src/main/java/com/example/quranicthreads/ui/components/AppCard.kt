@@ -35,6 +35,7 @@ fun AppCard(
     val shape = RoundedCornerShape(16.dp)
     val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
     val isPressed by resolvedInteractionSource.collectIsPressedAsState()
+    val cardShadow = if (C.isDark) 3.dp else 1.dp
     val pressedScale by animateFloatAsState(
         targetValue = if (isPressed) 0.988f else 1f,
         label = "appCardPressedScale",
@@ -51,7 +52,7 @@ fun AppCard(
                 scaleY = pressedScale
                 alpha = pressedAlpha
             }
-            .shadow(elevation = 3.dp, shape = shape, clip = false)
+            .shadow(elevation = cardShadow, shape = shape, clip = false)
             .clip(shape)
             .background(C.surface)
             .border(width = 1.dp, color = C.border, shape = shape)
@@ -83,6 +84,7 @@ fun HeroCard(
     val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
     val isPressed by resolvedInteractionSource.collectIsPressedAsState()
     val heroTone = if (C.isDark) lerp(C.bg, C.surfaceRaised, 0.72f) else lerp(C.bg, C.surfaceRaised, 0.9f)
+    val heroShadow = if (C.isDark) 6.dp else 1.5.dp
     val pressedScale by animateFloatAsState(
         targetValue = if (isPressed) 0.99f else 1f,
         label = "heroCardPressedScale",
@@ -99,10 +101,10 @@ fun HeroCard(
                 scaleY = pressedScale
                 alpha = pressedAlpha
             }
-            .shadow(elevation = 6.dp, shape = shape, clip = false)
+            .shadow(elevation = heroShadow, shape = shape, clip = false)
             .clip(shape)
             .background(heroTone)
-            .border(width = 1.dp, color = heroTone, shape = shape)
+            .border(width = 1.dp, color = C.border, shape = shape)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(

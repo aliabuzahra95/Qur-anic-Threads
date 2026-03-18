@@ -2,8 +2,9 @@ package com.example.quranicthreads.data.model
 
 data class ReflectionRecord(
     val id: Long,
-    val surahNumber: Int,
-    val ayahNumber: Int,
+    val surahNumber: Int?,
+    val ayahNumber: Int?,
+    val title: String,
     val content: String,
     val createdAt: Long,
     val updatedAt: Long,
@@ -41,10 +42,13 @@ data class BookmarkListItemUi(
 
 data class ReflectionListItemUi(
     val id: Long,
-    val surahNumber: Int,
-    val ayahNumber: Int,
-    val surahName: String,
+    val surahNumber: Int?,
+    val ayahNumber: Int?,
+    val surahName: String?,
     val referenceLabel: String,
+    val title: String,
+    val typeLabel: String,
+    val isStandalone: Boolean,
     val content: String,
     val preview: String,
     val createdAt: Long,
@@ -55,11 +59,13 @@ data class ReflectionListItemUi(
 
 data class ReflectionEditorUiState(
     val isVisible: Boolean = false,
-    val surahNumber: Int = 1,
-    val surahName: String = "",
-    val ayahNumber: Int = 1,
+    val surahNumber: Int? = null,
+    val surahName: String? = null,
+    val ayahNumber: Int? = null,
     val reflectionId: Long? = null,
+    val title: String = "",
     val content: String = "",
+    val isStandalone: Boolean = false,
     val attachedTags: List<TagUiModel> = emptyList(),
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,

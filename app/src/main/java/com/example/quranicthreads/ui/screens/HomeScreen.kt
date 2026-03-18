@@ -32,11 +32,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.quranicthreads.data.model.HomeDiscoveryPreview
+import com.example.quranicthreads.data.model.ReflectionListItemUi
+import com.example.quranicthreads.data.model.RecentReadingPosition
+import com.example.quranicthreads.data.model.StudyNoteUi
 import com.example.quranicthreads.data.model.TagUiModel
 import com.example.quranicthreads.data.model.quranCatalog
+import com.example.quranicthreads.data.repository.StudyRepository
 import com.example.quranicthreads.data.settings.ReadingPositionStore
-import com.example.quranicthreads.navigation.Routes
 import com.example.quranicthreads.ui.components.*
 import com.example.quranicthreads.ui.theme.AppType
 import com.example.quranicthreads.ui.theme.LocalAppColors
@@ -46,6 +48,8 @@ import java.time.ZoneId
 
 private enum class RecentReflectionsLayout { List, Icon, Grid }
 private enum class RecentReflectionsSort { Created, Modified }
+private enum class HomeStudyNotesLayout { List, Icon, Grid }
+private enum class HomeStudyNotesSort { Created, Modified }
 
 // ─── HomeScreen ───────────────────────────────────────────────────────────────
 @Composable
@@ -53,24 +57,34 @@ fun HomeScreen(
     isDark: Boolean,
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
-    onNavigate: (String) -> Unit,
     readingPositionStore: ReadingPositionStore,
     reflectionsViewModel: ReflectionsViewModel,
+    studyRepository: StudyRepository,
     onOpenReflection: (Long) -> Unit,
     onOpenAyah: (Int, Int) -> Unit,
-    threadsViewModel: ThreadsViewModel,
+    onOpenStudyNote: (Long, Long?, Long) -> Unit,
+    onCreateGeneralNote: () -> Unit,
 ) {
     val C = LocalAppColors.current
-    val homeDiscoveryPreview by threadsViewModel.homePreview.collectAsState()
     val readingPosition by readingPositionStore.readingPosition.collectAsState(
         initial = com.example.quranicthreads.data.model.ReadingPosition()
     )
     val recentReflections by reflectionsViewModel.recentReflections.collectAsState()
     val allReflections by reflectionsViewModel.allReflections.collectAsState()
+    val studyWorkspace by studyRepository.workspace.collectAsState()
     var recentLayout by rememberSaveable { mutableStateOf(RecentReflectionsLayout.List) }
     var recentSort by rememberSaveable { mutableStateOf(RecentReflectionsSort.Modified) }
+    var studyNotesLayout by rememberSaveable { mutableStateOf(HomeStudyNotesLayout.List) }
+    var studyNotesSort by rememberSaveable { mutableStateOf(HomeStudyNotesSort.Modified) }
     var showRecentReflectionsMenu by remember { mutableStateOf(false) }
+    var showStudyNotesMenu by remember { mutableStateOf(false) }
+    var showCreateSheet by remember { mutableStateOf(false) }
     val lastReadSurah = quranCatalog.firstOrNull { it.num == readingPosition.surahNumber } ?: quranCatalog.first()
+    val recentReadingPills = remember(readingPosition) {
+        readingPosition.recentPositions
+            .filterNot { it.surahNumber == readingPosition.surahNumber }
+            .take(5)
+    }
     val progress = (readingPosition.ayahNumber.toFloat() / lastReadSurah.ayat.toFloat()).coerceIn(0f, 1f)
     val progressPercent = (progress * 100).toInt()
     val displayedRecentReflections = remember(allReflections, recentReflections, recentSort) {
@@ -86,11 +100,33 @@ fun HomeScreen(
             reflections = allReflections,
         )
     }
+    val recentStudyNotes = remember(studyWorkspace, studyNotesSort) {
+        studyWorkspace.collections
+            .flatMap { collection ->
+                collection.notes.map { note ->
+                    HomeStudyNoteItem(note, collection.id, collection.title, null, null)
+                } + collection.sections.flatMap { section ->
+                    section.notes.map { note ->
+                        HomeStudyNoteItem(note, collection.id, collection.title, section.id, section.title)
+                    }
+                }
+            }
+            .sortedWith(
+                compareByDescending<HomeStudyNoteItem> { it.note.isPinned }.then(
+                    when (studyNotesSort) {
+                        HomeStudyNotesSort.Created -> compareByDescending { it.note.createdAt }
+                        HomeStudyNotesSort.Modified -> compareByDescending { it.note.updatedAt }
+                    },
+                ),
+            )
+            .take(3)
+    }
 
-    Column(modifier = Modifier
+    Box(modifier = Modifier
         .fillMaxSize()
         .background(C.bg)
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         // ── Top Bar ──────────────────────────────────────────────────────────
         HomeTopBar(
             isDark = isDark,
@@ -149,15 +185,15 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.5.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(C.progressTrack),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(progress)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .background(C.primary),
                     )
                 }
@@ -174,6 +210,23 @@ fun HomeScreen(
                 }
             }
 
+            if (recentReadingPills.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    recentReadingPills.forEach { item ->
+                        RecentReadingPill(
+                            item = item,
+                            onClick = { onOpenAyah(item.surahNumber, item.ayahNumber) },
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(20.dp))
 
             // ── 10.2 Recent Reflections ───────────────────────────────────────
@@ -181,7 +234,7 @@ fun HomeScreen(
                 title = "Recent Reflections",
                 trailing = {
                     Box {
-                        AppIconButton(onClick = { showRecentReflectionsMenu = true }) {
+                        AppIconButton(modifier = Modifier.size(30.dp), onClick = { showRecentReflectionsMenu = true }) {
                             Icon(
                                 imageVector = Icons.Filled.FilterList,
                                 contentDescription = "Filter recent reflections",
@@ -195,8 +248,9 @@ fun HomeScreen(
                             modifier = Modifier
                                 .width(190.dp)
                                 .clip(RoundedCornerShape(16.dp))
+                                .background(C.surface, RoundedCornerShape(16.dp))
                                 .border(1.dp, C.borderSoft, RoundedCornerShape(16.dp)),
-                            containerColor = C.surface,
+                            containerColor = Color.Transparent,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
                         ) {
@@ -250,7 +304,7 @@ fun HomeScreen(
                 if (displayedRecentReflections.isEmpty()) {
                     AppCard(accentColor = C.accentBar) {
                         Text(
-                            text = "No reflections yet. Add one from an ayah to see it here.",
+                            text = "No reflections yet. Use the reflection button to write a standalone note or link one to an ayah.",
                             style = AppType.bodyText,
                             color = C.textBody,
                         )
@@ -261,7 +315,7 @@ fun HomeScreen(
                             displayedRecentReflections.forEach { reflection ->
                                 ReflectionCard(
                                     ref = reflection.referenceLabel,
-                                    metaLabel = "Ayah ${reflection.ayahNumber}",
+                                    metaLabel = reflection.typeLabel,
                                     text = reflection.preview,
                                     onClick = { onOpenReflection(reflection.id) },
                                     maxLines = 2,
@@ -269,13 +323,8 @@ fun HomeScreen(
                                     isExpanded = false,
                                     isPinned = reflection.isPinned,
                                     onLongPress = { reflectionsViewModel.openActions(reflection) },
-                                    onOpenAyah = {
-                                        onOpenAyah(reflection.surahNumber, reflection.ayahNumber)
-                                    },
-                                    onEdit = {
-                                        val surah = quranCatalog.firstOrNull { it.num == reflection.surahNumber } ?: quranCatalog.first()
-                                        reflectionsViewModel.openEditor(surah, reflection.ayahNumber)
-                                    },
+                                    onOpenAyah = reflection.ayahLink(onOpenAyah),
+                                    onEdit = { reflectionsViewModel.openEditor(reflection) },
                                     footerLabel = "",
                                 )
                             }
@@ -320,16 +369,134 @@ fun HomeScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // ── 10.3 Connections ──────────────────────────────────────────────
-            SectionHeader(title = "Thread Discovery")
-            ThreadDiscoveryCard(
-                preview = homeDiscoveryPreview,
-                onClick = { onNavigate(Routes.THREADS) },
+            SectionHeader(
+                title = "Study Notes",
+                trailing = {
+                    Box {
+                        AppIconButton(modifier = Modifier.size(30.dp), onClick = { showStudyNotesMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.FilterList,
+                                contentDescription = "Filter study notes",
+                                tint = C.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showStudyNotesMenu,
+                            onDismissRequest = { showStudyNotesMenu = false },
+                            modifier = Modifier
+                                .width(190.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(C.surface, RoundedCornerShape(16.dp))
+                                .border(1.dp, C.borderSoft, RoundedCornerShape(16.dp)),
+                            containerColor = Color.Transparent,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                        ) {
+                            HomeMenuSectionLabel("LAYOUT")
+                            RecentReflectionMenuItem(
+                                label = "List",
+                                isSelected = studyNotesLayout == HomeStudyNotesLayout.List,
+                                onClick = {
+                                    studyNotesLayout = HomeStudyNotesLayout.List
+                                    showStudyNotesMenu = false
+                                },
+                            )
+                            RecentReflectionMenuItem(
+                                label = "Icon",
+                                isSelected = studyNotesLayout == HomeStudyNotesLayout.Icon,
+                                onClick = {
+                                    studyNotesLayout = HomeStudyNotesLayout.Icon
+                                    showStudyNotesMenu = false
+                                },
+                            )
+                            RecentReflectionMenuItem(
+                                label = "Grid",
+                                isSelected = studyNotesLayout == HomeStudyNotesLayout.Grid,
+                                onClick = {
+                                    studyNotesLayout = HomeStudyNotesLayout.Grid
+                                    showStudyNotesMenu = false
+                                },
+                            )
+                            HomeMenuSectionLabel("SORT")
+                            RecentReflectionMenuItem(
+                                label = "Created",
+                                isSelected = studyNotesSort == HomeStudyNotesSort.Created,
+                                onClick = {
+                                    studyNotesSort = HomeStudyNotesSort.Created
+                                    showStudyNotesMenu = false
+                                },
+                            )
+                            RecentReflectionMenuItem(
+                                label = "Modified",
+                                isSelected = studyNotesSort == HomeStudyNotesSort.Modified,
+                                onClick = {
+                                    studyNotesSort = HomeStudyNotesSort.Modified
+                                    showStudyNotesMenu = false
+                                },
+                            )
+                        }
+                    }
+                },
             )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (recentStudyNotes.isEmpty()) {
+                    AppCard(accentColor = C.accentBar) {
+                        Text(
+                            text = "Your recent Study notes will appear here once you start writing.",
+                            style = AppType.bodyText,
+                            color = C.textBody,
+                        )
+                    }
+                } else {
+                    when (studyNotesLayout) {
+                        HomeStudyNotesLayout.List -> {
+                            recentStudyNotes.forEach { item ->
+                                HomeStudyNoteCard(
+                                    item = item,
+                                    onClick = { onOpenStudyNote(item.collectionId, item.sectionId, item.note.id) },
+                                )
+                            }
+                        }
+
+                        HomeStudyNotesLayout.Icon -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                recentStudyNotes.forEach { item ->
+                                    HomeStudyNoteIconCard(
+                                        item = item,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onOpenStudyNote(item.collectionId, item.sectionId, item.note.id) },
+                                    )
+                                }
+                            }
+                        }
+
+                        HomeStudyNotesLayout.Grid -> {
+                            recentStudyNotes.chunked(2).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    rowItems.forEach { item ->
+                                        HomeStudyNoteGridCard(
+                                            item = item,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onOpenStudyNote(item.collectionId, item.sectionId, item.note.id) },
+                                        )
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(18.dp))
 
-            // ── 10.4 Weekly Activity ──────────────────────────────────────────
+            // ── 10.3 Weekly Activity ──────────────────────────────────────────
             SectionHeader(title = "Weekly Activity")
             AppCard(accentColor = C.violetBar) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -343,7 +510,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .size(4.dp)
                                     .clip(CircleShape)
-                                    .background(C.violet),
+                                    .background(C.primary),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(stat, style = AppType.bodyText, color = C.textBody)
@@ -400,70 +567,67 @@ fun HomeScreen(
             }
 
             Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(86.dp))
+            }
         }
+
+        ReflectionFab(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 15.dp, bottom = 18.dp),
+            onClick = { showCreateSheet = true },
+        )
+
+        ReflectionCreateSheet(
+            visible = showCreateSheet,
+            onDismiss = { showCreateSheet = false },
+            onStandalone = { reflectionsViewModel.openStandaloneEditor() },
+            onLinkToAyah = {},
+            title = "Create",
+            subtitle = "Start a reflection or open a new Study note.",
+            secondaryIcon = Icons.Filled.Description,
+            secondaryTitle = "New Note",
+            secondarySubtitle = "Create a new note inside your General Study collection.",
+            onSecondaryAction = onCreateGeneralNote,
+        )
     }
 }
 
 @Composable
-private fun ThreadDiscoveryCard(
-    preview: HomeDiscoveryPreview?,
+private fun RecentReadingPill(
+    item: RecentReadingPosition,
     onClick: () -> Unit,
 ) {
     val C = LocalAppColors.current
-    AppCard(
-        accentColor = C.greenBar,
-        onClick = onClick,
+    val surah = quranCatalog.firstOrNull { it.num == item.surahNumber } ?: return
+    val shape = RoundedCornerShape(12.dp)
+
+    Column(
+        modifier = Modifier
+            .clip(shape)
+            .background(C.surface)
+            .border(1.dp, C.borderSoft, shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (preview == null) {
-            Text(
-                text = "Threads will surface related ayahs, themes, roots, and repeated phrases once you save or reflect on a few verses.",
-                style = AppType.bodyText,
-                color = C.textBody,
-                lineHeight = AppType.bodyText.fontSize * 1.55f,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Open Threads",
-                style = AppType.secondaryText,
-                color = C.primary,
-            )
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = preview.title,
-                    style = AppType.cardSubtitle,
-                    color = C.primaryText,
-                )
-                Pill(
-                    label = "Personal",
-                    color = C.green,
-                    bg = C.greenDim,
-                    border = C.greenBorder,
-                )
-            }
-            Spacer(Modifier.height(5.dp))
-            Text(
-                text = preview.summary,
-                style = AppType.bodyText,
-                color = C.textBody,
-                lineHeight = AppType.bodyText.fontSize * 1.55f,
-            )
-            if (preview.dataPoints.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    preview.dataPoints.take(3).forEach { point ->
-                        Pill(label = point)
-                    }
-                }
-            }
-        }
+        Text(
+            text = surah.name,
+            style = AppType.secondaryText.copy(fontWeight = FontWeight.SemiBold),
+            color = C.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "${item.surahNumber}:${item.ayahNumber}",
+            style = AppType.smallText,
+            color = C.textSecondary,
+        )
     }
 }
 
@@ -471,6 +635,17 @@ private data class WeeklyActivityDay(
     val label: String,
     val isActive: Boolean,
 )
+
+private data class HomeStudyNoteItem(
+    val note: StudyNoteUi,
+    val collectionId: Long,
+    val collectionTitle: String,
+    val sectionId: Long?,
+    val sectionTitle: String?,
+) {
+    val locationLabel: String
+        get() = sectionTitle?.let { "$collectionTitle • $it" } ?: collectionTitle
+}
 
 private data class WeeklyActivitySummary(
     val activeDayCount: Int,
@@ -544,8 +719,8 @@ private fun HomeTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text  = "Qur'an Study",
-            style = AppType.screenTitle,
+            text  = "Qur'anic Threads",
+            style = AppType.screenTitle.copy(fontSize = 24.sp),
             color = C.textPrimary,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -566,6 +741,159 @@ private fun HomeTopBar(
                     modifier           = Modifier.size(16.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeStudyNoteCard(
+    item: HomeStudyNoteItem,
+    onClick: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    AppCard(
+        accentColor = C.accentBar,
+        onClick = onClick,
+    ) {
+        Text(
+            text = item.note.title.ifBlank { "Untitled note" },
+            style = AppType.cardSubtitle,
+            color = C.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = item.locationLabel,
+            style = AppType.secondaryText,
+            color = C.textSecondary,
+        )
+        if (item.note.body.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = item.note.body,
+                style = AppType.bodyText,
+                color = C.textBody,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = AppType.bodyText.fontSize * 1.5f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeStudyNoteIconCard(
+    item: HomeStudyNoteItem,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    AppCard(
+        modifier = modifier,
+        accentColor = C.accentBar,
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text(
+                text = item.note.title.ifBlank { "Untitled note" },
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                imageVector = Icons.Filled.Description,
+                contentDescription = null,
+                tint = C.primary.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = item.locationLabel,
+            style = AppType.secondaryText,
+            color = C.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.note.body.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = item.note.body,
+                style = AppType.bodyText,
+                color = C.textBody,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = AppType.bodyText.fontSize * 1.5f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeStudyNoteGridCard(
+    item: HomeStudyNoteItem,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    AppCard(
+        modifier = modifier,
+        accentColor = C.accentBar,
+        onClick = onClick,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(C.primary.copy(alpha = 0.08f))
+                    .border(1.dp, C.borderSoft, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Description,
+                    contentDescription = null,
+                    tint = C.primary.copy(alpha = 0.85f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = item.note.title.ifBlank { "Untitled note" },
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = item.locationLabel,
+            style = AppType.secondaryText,
+            color = C.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.note.body.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = item.note.body,
+                style = AppType.bodyText,
+                color = C.textBody,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = AppType.bodyText.fontSize * 1.5f,
+            )
         }
     }
 }
@@ -621,7 +949,7 @@ private fun RecentReflectionMenuItem(
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CompactReflectionIconCard(
-    reflection: com.example.quranicthreads.data.model.ReflectionListItemUi,
+    reflection: ReflectionListItemUi,
     modifier: Modifier = Modifier,
     onOpenReflection: () -> Unit,
     onLongPress: () -> Unit,
@@ -664,14 +992,14 @@ private fun CompactReflectionIconCard(
                 )
             }
             Text(
-                text = reflection.surahName,
+                text = reflection.title.ifBlank { reflection.surahName ?: reflection.referenceLabel },
                 style = AppType.cardSubtitle,
                 color = C.primaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "Ayah ${reflection.ayahNumber}",
+                text = reflection.typeLabel,
                 style = AppType.secondaryText,
                 color = C.textSecondary,
             )
@@ -682,7 +1010,7 @@ private fun CompactReflectionIconCard(
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CompactReflectionGridCard(
-    reflection: com.example.quranicthreads.data.model.ReflectionListItemUi,
+    reflection: ReflectionListItemUi,
     modifier: Modifier = Modifier,
     onOpenReflection: () -> Unit,
     onLongPress: () -> Unit,
@@ -706,7 +1034,7 @@ private fun CompactReflectionGridCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = reflection.surahName,
+                text = reflection.title.ifBlank { reflection.surahName ?: reflection.referenceLabel },
                 style = AppType.cardSubtitle,
                 color = C.primaryText,
                 modifier = Modifier.weight(1f),
@@ -723,7 +1051,7 @@ private fun CompactReflectionGridCard(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Pill(label = "Ayah ${reflection.ayahNumber}")
+        Pill(label = reflection.typeLabel)
         Spacer(Modifier.height(8.dp))
         Text(
             text = reflection.preview,
@@ -814,23 +1142,19 @@ fun ReflectionCard(
             }
         }
         if (showFooter) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(C.dividerLine),
-            )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = "Open ayah",
-                    style = AppType.secondaryText,
-                    color = C.textSecondary,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onOpenAyah?.invoke() },
-                )
+                if (onOpenAyah != null) {
+                    Text(
+                        text = "Open ayah",
+                        style = AppType.secondaryText,
+                        color = C.textSecondary,
+                        modifier = Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onOpenAyah() },
+                    )
+                }
                 Text(
                     text = "Edit",
                     style = AppType.secondaryText,
@@ -851,4 +1175,12 @@ fun ReflectionCard(
             }
         }
     }
+}
+
+private fun ReflectionListItemUi.ayahLink(
+    onOpenAyah: (Int, Int) -> Unit,
+): (() -> Unit)? {
+    val surah = surahNumber ?: return null
+    val ayah = ayahNumber ?: return null
+    return { onOpenAyah(surah, ayah) }
 }

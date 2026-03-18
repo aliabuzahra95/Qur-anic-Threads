@@ -36,21 +36,35 @@ class ReflectionRepository(
         }
     }
 
+    suspend fun getReflectionById(reflectionId: Long): ReflectionRecord? {
+        return withContext(Dispatchers.IO) {
+            reflectionDao.getById(reflectionId)?.toRecord()
+        }
+    }
+
     suspend fun saveReflection(
-        surahNumber: Int,
-        ayahNumber: Int,
+        reflectionId: Long?,
+        surahNumber: Int?,
+        ayahNumber: Int?,
+        title: String,
         content: String,
         tagIds: Set<Long>,
     ): Long {
         return withContext(Dispatchers.IO) {
             val trimmedContent = content.trim()
+            val trimmedTitle = title.trim()
             val now = System.currentTimeMillis()
-            val existing = reflectionDao.getByAyah(surahNumber, ayahNumber)
+            val existing = when {
+                reflectionId != null -> reflectionDao.getById(reflectionId)
+                surahNumber != null && ayahNumber != null -> reflectionDao.getByAyah(surahNumber, ayahNumber)
+                else -> null
+            }
             val reflectionId = if (existing == null) {
                 reflectionDao.insert(
                     ReflectionEntity(
                         surahNumber = surahNumber,
                         ayahNumber = ayahNumber,
+                        title = trimmedTitle,
                         content = trimmedContent,
                         createdAt = now,
                         updatedAt = now,
@@ -60,6 +74,7 @@ class ReflectionRepository(
             } else {
                 reflectionDao.update(
                     existing.reflection.copy(
+                        title = trimmedTitle,
                         content = trimmedContent,
                         updatedAt = now,
                     ),
@@ -138,6 +153,7 @@ class ReflectionRepository(
             id = reflection.id,
             surahNumber = reflection.surahNumber,
             ayahNumber = reflection.ayahNumber,
+            title = reflection.title,
             content = reflection.content,
             createdAt = reflection.createdAt,
             updatedAt = reflection.updatedAt,

@@ -9,7 +9,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [ReflectionEntity::class, TagEntity::class, ReflectionTagCrossRef::class, BookmarkEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -91,13 +91,44 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val migration5To6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reflections_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `surahNumber` INTEGER,
+                        `ayahNumber` INTEGER,
+                        `title` TEXT NOT NULL DEFAULT '',
+                        `content` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `isPinned` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `reflections_new` (`id`, `surahNumber`, `ayahNumber`, `title`, `content`, `createdAt`, `updatedAt`, `isPinned`)
+                    SELECT `id`, `surahNumber`, `ayahNumber`, '', `content`, `createdAt`, `updatedAt`, `isPinned`
+                    FROM `reflections`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `reflections`")
+                db.execSQL("ALTER TABLE `reflections_new` RENAME TO `reflections`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_reflections_surahNumber_ayahNumber` ON `reflections` (`surahNumber`, `ayahNumber`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "quranic_threads.db",
-                ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5)
+                ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6)
                     .build()
                     .also { instance = it }
             }

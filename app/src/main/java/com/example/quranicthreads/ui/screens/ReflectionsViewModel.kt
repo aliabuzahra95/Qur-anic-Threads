@@ -111,8 +111,8 @@ class ReflectionsViewModel(
         return allReflectionsSource.map { reflections ->
             reflections
                 .asSequence()
-                .filter { it.surahNumber == surahNumber }
-                .associateBy { it.ayahNumber }
+                .filter { it.surahNumber == surahNumber && it.ayahNumber != null }
+                .associateBy { it.ayahNumber!! }
         }
     }
 
@@ -145,12 +145,54 @@ class ReflectionsViewModel(
                 surahName = surah.name,
                 ayahNumber = ayahNumber,
                 reflectionId = existing?.id,
+                title = existing?.title.orEmpty(),
                 content = existing?.content.orEmpty(),
+                isStandalone = false,
                 attachedTags = existing?.tags?.map { TagUiModel(id = it.id, name = it.name) }.orEmpty(),
                 isLoading = false,
                 isTagSheetVisible = openTagSheet,
             )
         }
+    }
+
+    fun openStandaloneEditor(reflectionId: Long? = null, openTagSheet: Boolean = false) {
+        _editorState.value = ReflectionEditorUiState(
+            isVisible = true,
+            reflectionId = reflectionId,
+            isStandalone = true,
+            isLoading = reflectionId != null,
+        )
+
+        if (reflectionId == null) return
+
+        viewModelScope.launch {
+            val existing = repository.getReflectionById(reflectionId)
+            _editorState.value = ReflectionEditorUiState(
+                isVisible = true,
+                reflectionId = existing?.id,
+                title = existing?.title.orEmpty(),
+                content = existing?.content.orEmpty(),
+                isStandalone = true,
+                attachedTags = existing?.tags?.map { TagUiModel(id = it.id, name = it.name) }.orEmpty(),
+                isLoading = false,
+                isTagSheetVisible = openTagSheet,
+            )
+        }
+    }
+
+    fun openEditor(reflection: ReflectionListItemUi) {
+        if (reflection.isStandalone) {
+            openStandaloneEditor(reflection.id)
+        } else {
+            val surahNumber = reflection.surahNumber ?: return
+            val ayahNumber = reflection.ayahNumber ?: return
+            val surah = quranCatalog.firstOrNull { it.num == surahNumber } ?: quranCatalog.first()
+            openEditor(surah, ayahNumber)
+        }
+    }
+
+    fun updateTitle(title: String) {
+        _editorState.update { current -> current.copy(title = title) }
     }
 
     fun updateDraft(content: String) {
@@ -160,13 +202,17 @@ class ReflectionsViewModel(
     fun saveEditor() {
         val draft = _editorState.value
         val trimmed = draft.content.trim()
+        val trimmedTitle = draft.title.trim()
         if (trimmed.isEmpty() || draft.isSaving) return
+        if (draft.isStandalone && trimmedTitle.isEmpty()) return
 
         _editorState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
             repository.saveReflection(
+                reflectionId = draft.reflectionId,
                 surahNumber = draft.surahNumber,
                 ayahNumber = draft.ayahNumber,
+                title = if (draft.isStandalone) trimmedTitle else "",
                 content = trimmed,
                 tagIds = draft.attachedTags.map { it.id }.toSet(),
             )
@@ -321,7 +367,8 @@ class ReflectionsViewModel(
 }
 
 private fun com.example.quranicthreads.data.model.ReflectionRecord.toUiModel(): ReflectionListItemUi {
-    val surah = quranCatalog.firstOrNull { it.num == surahNumber } ?: quranCatalog.first()
+    val surah = surahNumber?.let { number -> quranCatalog.firstOrNull { it.num == number } }
+    val isStandalone = surahNumber == null || ayahNumber == null
     val previewText = content
         .replace(Regex("\\s+"), " ")
         .trim()
@@ -333,8 +380,11 @@ private fun com.example.quranicthreads.data.model.ReflectionRecord.toUiModel(): 
         id = id,
         surahNumber = surahNumber,
         ayahNumber = ayahNumber,
-        surahName = surah.name,
-        referenceLabel = "${surah.name} $surahNumber:$ayahNumber",
+        surahName = surah?.name,
+        referenceLabel = if (isStandalone) title.ifBlank { "Standalone reflection" } else "${surah?.name} $surahNumber:$ayahNumber",
+        title = title,
+        typeLabel = if (isStandalone) "Standalone" else "Ayah",
+        isStandalone = isStandalone,
         content = content,
         preview = previewText,
         createdAt = createdAt,

@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
@@ -104,6 +106,7 @@ fun AyahActionsSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 8.dp),
         ) {
             Row(

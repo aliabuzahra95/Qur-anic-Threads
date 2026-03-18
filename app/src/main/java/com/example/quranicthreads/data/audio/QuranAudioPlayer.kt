@@ -101,8 +101,10 @@ class QuranAudioPlayer {
         }
         player.setOnCompletionListener {
             if (!isCurrentRequest(it, requestId)) return@setOnCompletionListener
-            stop()
             onCompleted()
+            if (isCurrentRequest(it, requestId)) {
+                stop()
+            }
         }
         player.setOnErrorListener { _, _, _ ->
             Log.e(TAG, "Playback error requestId=$requestId file=${file.absolutePath}")

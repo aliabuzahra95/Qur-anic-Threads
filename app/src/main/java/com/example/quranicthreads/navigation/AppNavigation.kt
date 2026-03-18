@@ -19,10 +19,14 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,19 +36,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.quranicthreads.data.audio.QuranAudioPlayer
 import com.example.quranicthreads.data.audio.QuranAudioPlayerRegistry
+import com.example.quranicthreads.data.audio.QuranWordAudioPlayer
 import com.example.quranicthreads.data.backup.AppBackupManager
 import com.example.quranicthreads.data.local.AppDatabase
 import com.example.quranicthreads.data.model.ReflectionListItemUi
+import com.example.quranicthreads.data.model.ThemePreference
 import com.example.quranicthreads.data.repository.BookmarkRepository
-import com.example.quranicthreads.data.repository.AyahThemesRepository
-import com.example.quranicthreads.data.repository.MutashabihatRepository
 import com.example.quranicthreads.data.repository.QuranAssetRepository
 import com.example.quranicthreads.data.repository.QuranAudioRepository
+import com.example.quranicthreads.data.repository.QuranMdWordAudioRepository
 import com.example.quranicthreads.data.repository.ReflectionRepository
-import com.example.quranicthreads.data.repository.SimilarAyahRepository
-import com.example.quranicthreads.data.repository.WordRootRepository
+import com.example.quranicthreads.data.repository.StudyRepository
 import com.example.quranicthreads.data.settings.ReadingPositionStore
 import com.example.quranicthreads.data.settings.ReaderSettingsStore
+import com.example.quranicthreads.data.supabase.SupabaseAuthRepository
+import com.example.quranicthreads.data.supabase.SupabaseSessionStore
+import com.example.quranicthreads.data.supabase.SupabaseStudySyncRepository
+import com.example.quranicthreads.data.supabase.SupabaseSyncRepository
 import com.example.quranicthreads.ui.components.StudyConfirmDialog
 import com.example.quranicthreads.ui.screens.*
 import com.example.quranicthreads.ui.theme.AppType
@@ -56,44 +64,51 @@ object Routes {
     const val HOME          = "home"
     const val QURAN         = "quran"
     const val THREADS       = "threads"
-    const val THREAD_DETAIL = "threads/detail/{threadIndex}"
     const val REFLECTIONS   = "reflections"
-
-    fun threadDetail(index: Int) = "threads/detail/$index"
 }
 
 // ─── Bottom nav tab descriptors ───────────────────────────────────────────────
 private data class NavTab(
     val route: String,
     val label: String,
-    val icon: ImageVector,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
 )
 
 private val navTabs = listOf(
-    NavTab(Routes.HOME,        "HOME",        Icons.Filled.Home),
-    NavTab(Routes.QURAN,       "QUR'AN",      Icons.Filled.Book),
-    NavTab(Routes.THREADS,     "THREADS",     Icons.Filled.Share),
-    NavTab(Routes.REFLECTIONS, "REFLECTIONS", Icons.Filled.Edit),
+    NavTab(Routes.HOME,        "HOME",        Icons.Filled.Home,  Icons.Outlined.Home),
+    NavTab(Routes.QURAN,       "QUR'AN",      Icons.Filled.Book,  Icons.Outlined.Book),
+    NavTab(Routes.THREADS,     "STUDY",       Icons.Filled.Folder, Icons.Outlined.Folder),
+    NavTab(Routes.REFLECTIONS, "REFLECTIONS", Icons.Filled.Edit,  Icons.Outlined.Edit),
 )
 
 // ─── AppNavigation ────────────────────────────────────────────────────────────
 @Composable
 fun AppNavigation(
-    isDark: Boolean,
+    selectedTheme: ThemePreference,
     onToggleTheme: () -> Unit,
+    onSelectTheme: (ThemePreference) -> Unit,
+    onOpenAuthScreen: () -> Unit,
 ) {
     val C = LocalAppColors.current
     val context = LocalContext.current.applicationContext
     val coroutineScope = rememberCoroutineScope()
     val quranRepository = remember(context) { QuranAssetRepository(context) }
     val quranAudioRepository = remember(context) { QuranAudioRepository(context) }
-    val similarAyahRepository = remember(context) { SimilarAyahRepository(context) }
-    val ayahThemesRepository = remember(context) { AyahThemesRepository(context) }
-    val wordRootRepository = remember(context) { WordRootRepository(context) }
-    val mutashabihatRepository = remember(context) { MutashabihatRepository(context) }
+    val quranMdWordAudioRepository = remember(context) { QuranMdWordAudioRepository(context) }
     val quranAudioPlayer = remember { QuranAudioPlayer() }
+    val quranWordAudioPlayer = remember { QuranWordAudioPlayer() }
     LaunchedEffect(quranAudioPlayer) {
         QuranAudioPlayerRegistry.player = quranAudioPlayer
+    }
+    DisposableEffect(quranAudioPlayer, quranWordAudioPlayer) {
+        onDispose {
+            quranAudioPlayer.release()
+            quranWordAudioPlayer.release()
+            if (QuranAudioPlayerRegistry.player === quranAudioPlayer) {
+                QuranAudioPlayerRegistry.player = null
+            }
+        }
     }
     val appDatabase = remember(context) { AppDatabase.getInstance(context) }
     val reflectionRepository = remember(appDatabase) {
@@ -107,19 +122,27 @@ fun AppNavigation(
     }
     val readerSettingsStore = remember(context) { ReaderSettingsStore(context) }
     val readingPositionStore = remember(context) { ReadingPositionStore(context) }
+    val studyRepository = remember(context) { StudyRepository.getInstance(context) }
     val backupManager = remember(appDatabase, readerSettingsStore, readingPositionStore) {
         AppBackupManager(
             context = context,
             database = appDatabase,
             readerSettingsStore = readerSettingsStore,
             readingPositionStore = readingPositionStore,
+            studyRepository = studyRepository,
         )
     }
+    val supabaseSessionStore = remember(context) { SupabaseSessionStore(context) }
+    val supabaseAuthRepository = remember(supabaseSessionStore) { SupabaseAuthRepository(supabaseSessionStore) }
+    val supabaseSyncRepository = remember(supabaseAuthRepository) { SupabaseSyncRepository(supabaseAuthRepository) }
+    val supabaseStudySyncRepository = remember(supabaseAuthRepository) { SupabaseStudySyncRepository(supabaseAuthRepository) }
     val quranReaderViewModel: QuranReaderViewModel = viewModel(
         factory = QuranReaderViewModel.factory(
             repository = quranRepository,
             audioRepository = quranAudioRepository,
+            quranMdWordAudioRepository = quranMdWordAudioRepository,
             audioPlayer = quranAudioPlayer,
+            wordAudioPlayer = quranWordAudioPlayer,
             settingsStore = readerSettingsStore,
             readingPositionStore = readingPositionStore,
         )
@@ -127,52 +150,50 @@ fun AppNavigation(
     val reflectionsViewModel: ReflectionsViewModel = viewModel(
         factory = ReflectionsViewModel.factory(reflectionRepository, bookmarkRepository, quranRepository)
     )
-    val threadsViewModel: ThreadsViewModel = viewModel(
-        factory = ThreadsViewModel.factory(
+    val supabaseSyncViewModel: SupabaseSyncViewModel = viewModel(
+        factory = SupabaseSyncViewModel.factory(
+            authRepository = supabaseAuthRepository,
+            syncRepository = supabaseSyncRepository,
+            studySyncRepository = supabaseStudySyncRepository,
+            backupManager = backupManager,
             reflectionRepository = reflectionRepository,
             bookmarkRepository = bookmarkRepository,
-            quranRepository = quranRepository,
-            similarAyahRepository = similarAyahRepository,
-            ayahThemesRepository = ayahThemesRepository,
-            wordRootRepository = wordRootRepository,
-            mutashabihatRepository = mutashabihatRepository,
+            readerSettingsStore = readerSettingsStore,
+            readingPositionStore = readingPositionStore,
+            studyRepository = studyRepository,
         )
     )
     val quranUiState by quranReaderViewModel.uiState.collectAsState()
+    val tajweedDownloadState by quranReaderViewModel.tajweedDownloadUiState.collectAsState()
     val reflectionActionsState by reflectionsViewModel.actionsState.collectAsState()
-    val homeDiscoveryPreview by threadsViewModel.homePreview.collectAsState()
     LaunchedEffect(quranReaderViewModel) {
         QuranAudioPlayerRegistry.onPrevious = quranReaderViewModel::playPreviousAyah
         QuranAudioPlayerRegistry.onNext = quranReaderViewModel::playNextAyah
         QuranAudioPlayerRegistry.onStop = quranReaderViewModel::stopMiniPlayer
     }
+    LaunchedEffect(quranReaderViewModel, quranUiState.settings.tajweedEnabled) {
+        if (quranUiState.settings.tajweedEnabled) {
+            quranReaderViewModel.startGlobalTajweedWarmup()
+        }
+    }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var threadDetailIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var isStudyEditorOpen by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { navTabs.size },
     )
-    val activeTab = if (threadDetailIndex != null) {
-        Routes.THREADS
-    } else {
-        navTabs.getOrNull(pagerState.currentPage)?.route ?: Routes.HOME
-    }
+    val activeTab = navTabs.getOrNull(pagerState.currentPage)?.route ?: Routes.HOME
 
     fun navigateToTopLevel(route: String) {
         val pageIndex = navTabs.indexOfFirst { it.route == route }
         if (pageIndex < 0) return
-        threadDetailIndex = null
         coroutineScope.launch {
             pagerState.animateScrollToPage(pageIndex)
         }
     }
 
-    BackHandler(enabled = threadDetailIndex != null || pagerState.currentPage != 0) {
-        if (threadDetailIndex != null) {
-            threadDetailIndex = null
-        } else {
-            navigateToTopLevel(Routes.HOME)
-        }
+    BackHandler(enabled = pagerState.currentPage != 0) {
+        navigateToTopLevel(Routes.HOME)
     }
 
     // Outer Box fills entire screen (including system bar areas) with app background.
@@ -188,59 +209,83 @@ fun AppNavigation(
                 .windowInsetsPadding(WindowInsets.systemBars),
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                val currentThreadDetailIndex = threadDetailIndex
-                if (currentThreadDetailIndex != null) {
-                    ThreadDetailScreen(
-                        threadIndex = currentThreadDetailIndex,
-                        onBack = { threadDetailIndex = null },
-                    )
-                } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        beyondViewportPageCount = 1,
-                    ) { page ->
-                        when (navTabs[page].route) {
-                            Routes.HOME -> HomeScreen(
-                                isDark = isDark,
-                                onToggleTheme = onToggleTheme,
-                                onOpenSettings = { showSettingsSheet = true },
-                                onNavigate = ::navigateToTopLevel,
-                                readingPositionStore = readingPositionStore,
-                                reflectionsViewModel = reflectionsViewModel,
-                                onOpenReflection = { reflectionId ->
-                                    reflectionsViewModel.focusReflection(reflectionId)
-                                    navigateToTopLevel(Routes.REFLECTIONS)
-                                },
-                                onOpenAyah = { surahNumber, ayahNumber ->
-                                    quranReaderViewModel.openAyah(surahNumber, ayahNumber)
-                                    navigateToTopLevel(Routes.QURAN)
-                                },
-                                threadsViewModel = threadsViewModel,
-                            )
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1,
+                    userScrollEnabled = !isStudyEditorOpen,
+                ) { page ->
+                    when (navTabs[page].route) {
+                        Routes.HOME -> HomeScreen(
+                            isDark = selectedTheme.isDark,
+                            onToggleTheme = onToggleTheme,
+                            onOpenSettings = { showSettingsSheet = true },
+                            readingPositionStore = readingPositionStore,
+                            reflectionsViewModel = reflectionsViewModel,
+                            studyRepository = studyRepository,
+                            onOpenReflection = { reflectionId ->
+                                reflectionsViewModel.focusReflection(reflectionId)
+                                navigateToTopLevel(Routes.REFLECTIONS)
+                            },
+                            onOpenAyah = { surahNumber, ayahNumber ->
+                                quranReaderViewModel.openAyah(surahNumber, ayahNumber)
+                                navigateToTopLevel(Routes.QURAN)
+                            },
+                            onOpenStudyNote = { collectionId, sectionId, noteId ->
+                                studyRepository.requestOpenEditor(
+                                    collectionId = collectionId,
+                                    sectionId = sectionId,
+                                    noteId = noteId,
+                                )
+                                navigateToTopLevel(Routes.THREADS)
+                            },
+                            onCreateGeneralNote = {
+                                coroutineScope.launch {
+                                    val generalCollectionId = studyRepository.getOrCreateCollection("General")
+                                    val noteId = studyRepository.createEmptyNote(collectionId = generalCollectionId)
+                                    studyRepository.requestOpenEditor(
+                                        collectionId = generalCollectionId,
+                                        sectionId = null,
+                                        noteId = noteId,
+                                    )
+                                    navigateToTopLevel(Routes.THREADS)
+                                }
+                            },
+                        )
 
-                            Routes.QURAN -> QuranScreen(
-                                viewModel = quranReaderViewModel,
-                                reflectionsViewModel = reflectionsViewModel,
-                                onOpenSettings = { showSettingsSheet = true },
-                            )
+                        Routes.QURAN -> QuranScreen(
+                            viewModel = quranReaderViewModel,
+                            reflectionsViewModel = reflectionsViewModel,
+                            studyRepository = studyRepository,
+                            onOpenSettings = { showSettingsSheet = true },
+                            onOpenStudyNote = { collectionId, sectionId, noteId ->
+                                studyRepository.requestOpenEditor(
+                                    collectionId = collectionId,
+                                    sectionId = sectionId,
+                                    noteId = noteId,
+                                )
+                                navigateToTopLevel(Routes.THREADS)
+                            },
+                        )
 
-                            Routes.THREADS -> ThreadsScreen(
-                                viewModel = threadsViewModel,
-                                onOpenAyah = { surahNumber, ayahNumber ->
-                                    quranReaderViewModel.openAyah(surahNumber, ayahNumber)
-                                    navigateToTopLevel(Routes.QURAN)
-                                },
-                            )
+                        Routes.THREADS -> StudyScreen(
+                            repository = studyRepository,
+                            quranRepository = quranRepository,
+                            onEditorOpenChanged = { isOpen ->
+                                isStudyEditorOpen = isOpen
+                            },
+                        )
 
-                            Routes.REFLECTIONS -> ReflectionsScreen(
-                                viewModel = reflectionsViewModel,
-                                onOpenAyah = { surahNumber, ayahNumber ->
-                                    quranReaderViewModel.openAyah(surahNumber, ayahNumber)
-                                    navigateToTopLevel(Routes.QURAN)
-                                },
-                            )
-                        }
+                        Routes.REFLECTIONS -> ReflectionsScreen(
+                            viewModel = reflectionsViewModel,
+                            onOpenAyah = { surahNumber, ayahNumber ->
+                                quranReaderViewModel.openAyah(surahNumber, ayahNumber)
+                                navigateToTopLevel(Routes.QURAN)
+                            },
+                            onLinkReflectionToAyah = {
+                                navigateToTopLevel(Routes.QURAN)
+                            },
+                        )
                     }
                 }
             }
@@ -251,6 +296,7 @@ fun AppNavigation(
                 state = reflectionEditorState,
                 availableTags = availableTags,
                 onDismiss = reflectionsViewModel::closeEditor,
+                onTitleChanged = reflectionsViewModel::updateTitle,
                 onContentChanged = reflectionsViewModel::updateDraft,
                 onSave = reflectionsViewModel::saveEditor,
                 onOpenTagSheet = reflectionsViewModel::openTagSheet,
@@ -268,15 +314,14 @@ fun AppNavigation(
                 onDismiss = reflectionsViewModel::closeActions,
                 onOpenAyah = {
                     reflectionsViewModel.closeActions()
-                    quranReaderViewModel.openAyah(it.surahNumber, it.ayahNumber)
+                    val surahNumber = it.surahNumber ?: return@ReflectionActionsSheet
+                    val ayahNumber = it.ayahNumber ?: return@ReflectionActionsSheet
+                    quranReaderViewModel.openAyah(surahNumber, ayahNumber)
                     navigateToTopLevel(Routes.QURAN)
                 },
                 onEdit = { reflection ->
                     reflectionsViewModel.closeActions()
-                    val surah = com.example.quranicthreads.data.model.quranCatalog
-                        .firstOrNull { it.num == reflection.surahNumber }
-                        ?: com.example.quranicthreads.data.model.quranCatalog.first()
-                    reflectionsViewModel.openEditor(surah, reflection.ayahNumber)
+                    reflectionsViewModel.openEditor(reflection)
                 },
                 onCopy = { reflection ->
                     copyReflectionToClipboard(context, reflection)
@@ -303,19 +348,31 @@ fun AppNavigation(
             QuranSettingsSheet(
                 visible = showSettingsSheet,
                 settings = quranUiState.settings,
+                currentTheme = selectedTheme,
                 previewArabic = quranUiState.ayahs.firstOrNull()?.arabicText
                     ?: "ٱلۡحَمۡدُ لِلَّهِ رَبِّ ٱلۡعَٰلَمِينَ",
                 previewTranslation = quranUiState.ayahs.firstOrNull()?.translation
                     ?: "All praise is due to Allah, Lord of the worlds.",
                 audioRepository = quranAudioRepository,
                 onClose = { showSettingsSheet = false },
-                onFontSizeSelected = quranReaderViewModel::setArabicFontSize,
+                onThemeSelected = onSelectTheme,
+                onArabicFontPercentChanged = quranReaderViewModel::setArabicFontPercent,
+                onTranslationFontPercentChanged = quranReaderViewModel::setTranslationFontPercent,
                 onShowTranslationChanged = quranReaderViewModel::setShowTranslation,
                 onTajweedChanged = quranReaderViewModel::setTajweedEnabled,
+                tajweedDownloadState = tajweedDownloadState,
+                onConfirmFullTajweedDownload = quranReaderViewModel::confirmFullTajweedDownload,
+                onSkipFullTajweedDownload = quranReaderViewModel::enableTajweedWithoutFullDownload,
+                onDismissTajweedPrompt = quranReaderViewModel::dismissTajweedDownloadPrompt,
                 onExportBackup = backupManager::exportToUri,
                 onReadBackup = backupManager::readBackupFromUri,
                 onRestoreBackup = backupManager::restoreBackup,
                 onBackupRestored = quranReaderViewModel::reloadFromPersistence,
+                supabaseSyncViewModel = supabaseSyncViewModel,
+                onOpenSignIn = {
+                    showSettingsSheet = false
+                    onOpenAuthScreen()
+                },
             )
 
             // Bottom nav — sits flush against the bottom of the inset-padded Column
@@ -331,9 +388,16 @@ private fun buildReflectionShareText(reflection: ReflectionListItemUi): String {
     return buildString {
         append(reflection.referenceLabel)
         append('\n')
-        append("Ayah ")
-        append(reflection.ayahNumber)
-        append('\n')
+        if (!reflection.isStandalone && reflection.ayahNumber != null) {
+            append("Ayah ")
+            append(reflection.ayahNumber)
+            append('\n')
+        }
+        if (reflection.isStandalone && reflection.title.isNotBlank()) {
+            append('\n')
+            append(reflection.title)
+            append('\n')
+        }
         append('\n')
         append(reflection.content)
     }
@@ -408,7 +472,7 @@ fun AppBottomNavBar(
                     }
 
                     Icon(
-                        imageVector        = tab.icon,
+                        imageVector        = if (isActive) tab.selectedIcon else tab.unselectedIcon,
                         contentDescription = tab.label,
                         tint               = if (isActive) C.primary else C.textMuted,
                         modifier           = Modifier.size(20.dp),

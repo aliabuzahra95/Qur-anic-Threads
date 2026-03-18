@@ -146,6 +146,8 @@ fun ReflectionActionsSheet(
                             bg = C.primaryDim,
                             border = C.primaryBorder,
                         )
+                    } else {
+                        Pill(label = reflection.typeLabel)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -166,11 +168,13 @@ fun ReflectionActionsSheet(
                     .background(C.surface)
                     .border(1.dp, C.borderSoft, sectionShape),
             ) {
-                ReflectionActionRow(
-                    label = "Open Ayah",
-                    icon = Icons.Filled.OpenInNew,
-                    onClick = { onOpenAyah(reflection) },
-                )
+                if (!reflection.isStandalone) {
+                    ReflectionActionRow(
+                        label = "Open Ayah",
+                        icon = Icons.Filled.OpenInNew,
+                        onClick = { onOpenAyah(reflection) },
+                    )
+                }
                 ReflectionActionRow(
                     label = "Edit",
                     icon = Icons.Filled.Edit,

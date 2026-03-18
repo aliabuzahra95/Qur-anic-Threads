@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,17 +21,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,10 +49,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.example.quranicthreads.data.model.ArabicFontSizeOption
 import com.example.quranicthreads.data.model.ReaderSettings
+import com.example.quranicthreads.data.model.TajweedDownloadUiState
+import com.example.quranicthreads.data.model.ThemePreference
 import com.example.quranicthreads.data.backup.AppBackup
 import com.example.quranicthreads.data.repository.QuranAudioRepository
 import com.example.quranicthreads.ui.components.AppIconButton
@@ -57,23 +67,33 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuranSettingsSheet(
     visible: Boolean,
     settings: ReaderSettings,
+    currentTheme: ThemePreference,
     previewArabic: String,
     previewTranslation: String,
     audioRepository: QuranAudioRepository,
     onClose: () -> Unit,
-    onFontSizeSelected: (ArabicFontSizeOption) -> Unit,
+    onThemeSelected: (ThemePreference) -> Unit,
+    onArabicFontPercentChanged: (Int) -> Unit,
+    onTranslationFontPercentChanged: (Int) -> Unit,
     onShowTranslationChanged: (Boolean) -> Unit,
     onTajweedChanged: (Boolean) -> Unit,
+    tajweedDownloadState: TajweedDownloadUiState,
+    onConfirmFullTajweedDownload: () -> Unit,
+    onSkipFullTajweedDownload: () -> Unit,
+    onDismissTajweedPrompt: () -> Unit,
     onExportBackup: suspend (android.net.Uri) -> Result<Unit>,
     onReadBackup: suspend (android.net.Uri) -> Result<AppBackup>,
     onRestoreBackup: suspend (AppBackup) -> Result<Unit>,
     onBackupRestored: () -> Unit,
+    supabaseSyncViewModel: SupabaseSyncViewModel,
+    onOpenSignIn: () -> Unit,
 ) {
     if (!visible) return
 
@@ -83,12 +103,14 @@ fun QuranSettingsSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { true },
     )
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var statusIsError by remember { mutableStateOf(false) }
+    var manualStatusMessage by remember { mutableStateOf<String?>(null) }
+    var manualStatusIsError by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<AppBackup?>(null) }
+    var confirmCloudRestore by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf<String?>(null) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
     var showAudioDownloads by remember { mutableStateOf(false) }
+    val cloudSyncState by supabaseSyncViewModel.uiState.collectAsState()
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -99,12 +121,12 @@ fun QuranSettingsSheet(
                 val result = onExportBackup(uri)
                 busyAction = null
                 result.onSuccess {
-                    statusIsError = false
-                    statusMessage = "Backup exported successfully."
+                    manualStatusIsError = false
+                    manualStatusMessage = "Backup exported successfully."
                 }.onFailure { throwable ->
-                    statusIsError = true
-                    statusMessage = throwable.message ?: "Could not export backup."
-                    alertMessage = statusMessage
+                    manualStatusIsError = true
+                    manualStatusMessage = throwable.message ?: "Could not export backup."
+                    alertMessage = manualStatusMessage
                 }
             }
         }
@@ -121,9 +143,9 @@ fun QuranSettingsSheet(
                 result.onSuccess { backup ->
                     pendingRestore = backup
                 }.onFailure { throwable ->
-                    statusIsError = true
-                    statusMessage = throwable.message ?: "Could not read that backup file."
-                    alertMessage = statusMessage
+                    manualStatusIsError = true
+                    manualStatusMessage = throwable.message ?: "Could not read that backup file."
+                    alertMessage = manualStatusMessage
                 }
             }
         }
@@ -157,22 +179,43 @@ fun QuranSettingsSheet(
     ) {
         QuranSettingsContent(
             settings = settings,
+            currentTheme = currentTheme,
             previewArabic = previewArabic,
             previewTranslation = previewTranslation,
             onOpenAudioDownloads = { showAudioDownloads = true },
             onClose = ::dismissSheet,
-            onFontSizeSelected = onFontSizeSelected,
+            onThemeSelected = onThemeSelected,
+            onArabicFontPercentChanged = onArabicFontPercentChanged,
+            onTranslationFontPercentChanged = onTranslationFontPercentChanged,
             onShowTranslationChanged = onShowTranslationChanged,
             onTajweedChanged = onTajweedChanged,
+            tajweedDownloadState = tajweedDownloadState,
             onExportBackup = {
                 exportLauncher.launch(defaultBackupFileName())
             },
             onRestoreBackup = {
                 restoreLauncher.launch(arrayOf("application/json", "text/plain"))
             },
-            backupStatusMessage = statusMessage,
-            backupStatusIsError = statusIsError,
+            backupStatusMessage = manualStatusMessage,
+            backupStatusIsError = manualStatusIsError,
             backupBusyAction = busyAction,
+            cloudSyncState = cloudSyncState,
+            onSignOut = supabaseSyncViewModel::signOut,
+            onSyncNow = {
+                if (cloudSyncState.session == null) {
+                    onOpenSignIn()
+                } else {
+                    supabaseSyncViewModel.syncNow()
+                }
+            },
+            onRestoreFromCloud = {
+                if (cloudSyncState.session == null) {
+                    onOpenSignIn()
+                } else {
+                    confirmCloudRestore = true
+                }
+            },
+            onOpenSignIn = onOpenSignIn,
         )
     }
 
@@ -194,17 +237,31 @@ fun QuranSettingsSheet(
                     busyAction = null
                     pendingRestore = null
                     result.onSuccess {
-                        statusIsError = false
-                        statusMessage = "Backup restored successfully."
+                        manualStatusIsError = false
+                        manualStatusMessage = "Backup restored successfully."
                         onBackupRestored()
                     }.onFailure { throwable ->
-                        statusIsError = true
-                        statusMessage = throwable.message ?: "Could not restore that backup."
-                        alertMessage = statusMessage
+                        manualStatusIsError = true
+                        manualStatusMessage = throwable.message ?: "Could not restore that backup."
+                        alertMessage = manualStatusMessage
                     }
                 }
             },
             onDismiss = { pendingRestore = null },
+        )
+    }
+
+    if (confirmCloudRestore) {
+        StudyConfirmDialog(
+            title = "Restore cloud backup?",
+            message = "Restoring from cloud will replace current app data on this device with the latest cloud backup.",
+            confirmLabel = "Restore",
+            dismissLabel = "Cancel",
+            onConfirm = {
+                confirmCloudRestore = false
+                supabaseSyncViewModel.restoreFromCloud(onBackupRestored)
+            },
+            onDismiss = { confirmCloudRestore = false },
         )
     }
 
@@ -218,32 +275,84 @@ fun QuranSettingsSheet(
             onDismiss = { alertMessage = null },
         )
     }
+
+    if (cloudSyncState.shouldPromptRestore) {
+        StudyConfirmDialog(
+            title = "Restore cloud backup?",
+            message = "A cloud backup already exists for this account. Restoring will replace this device's current app data with the cloud copy. If you keep this device's data instead, auto-sync will stay paused until you explicitly confirm replacing the cloud backup.",
+            confirmLabel = "Restore",
+            dismissLabel = "Keep Local",
+            onConfirm = {
+                supabaseSyncViewModel.restoreFromCloud(onBackupRestored)
+            },
+            onDismiss = supabaseSyncViewModel::keepLocalDataForNow,
+        )
+    }
+
+    if (cloudSyncState.shouldConfirmOverwriteCloud) {
+        StudyConfirmDialog(
+            title = "Replace cloud backup?",
+            message = "Syncing now will replace the existing cloud backup for this account with this device's current local data. This should only be done if you're sure this device has the version you want to keep.",
+            confirmLabel = "Replace Cloud",
+            dismissLabel = "Cancel",
+            onConfirm = supabaseSyncViewModel::confirmOverwriteCloudAndSync,
+            onDismiss = supabaseSyncViewModel::dismissOverwriteCloudPrompt,
+        )
+    }
+
+    if (tajweedDownloadState.shouldPromptDownload) {
+        StudyConfirmDialog(
+            title = "Download tajweed data?",
+            message = "For the smoothest reading experience, download tajweed data once so future ayahs open much faster.",
+            confirmLabel = "Download",
+            dismissLabel = "Skip",
+            onConfirm = onConfirmFullTajweedDownload,
+            onDismiss = onSkipFullTajweedDownload,
+        )
+    }
 }
 
 @Composable
 private fun QuranSettingsContent(
     settings: ReaderSettings,
+    currentTheme: ThemePreference,
     previewArabic: String,
     previewTranslation: String,
     onOpenAudioDownloads: () -> Unit,
     onClose: () -> Unit,
-    onFontSizeSelected: (ArabicFontSizeOption) -> Unit,
+    onThemeSelected: (ThemePreference) -> Unit,
+    onArabicFontPercentChanged: (Int) -> Unit,
+    onTranslationFontPercentChanged: (Int) -> Unit,
     onShowTranslationChanged: (Boolean) -> Unit,
     onTajweedChanged: (Boolean) -> Unit,
+    tajweedDownloadState: TajweedDownloadUiState,
     onExportBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     backupStatusMessage: String?,
     backupStatusIsError: Boolean,
     backupBusyAction: String?,
+    cloudSyncState: SupabaseSyncUiState,
+    onSignOut: () -> Unit,
+    onSyncNow: () -> Unit,
+    onRestoreFromCloud: () -> Unit,
+    onOpenSignIn: () -> Unit,
 ) {
     val C = LocalAppColors.current
     val sectionShape = RoundedCornerShape(16.dp)
+    var arabicSliderValue by remember(settings.arabicFontPercent) {
+        mutableFloatStateOf(settings.arabicFontPercent.toFloat())
+    }
+    var translationSliderValue by remember(settings.translationFontPercent) {
+        mutableFloatStateOf(settings.translationFontPercent.toFloat())
+    }
+    val previewArabicSize = settings.arabicTextSize * (arabicSliderValue / settings.arabicFontPercent.toFloat().coerceAtLeast(1f))
+    val previewTranslationSize = settings.translationTextSize * (translationSliderValue / settings.translationFontPercent.toFloat().coerceAtLeast(1f))
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight(0.88f)
             .navigationBarsPadding()
-            .heightIn(max = 520.dp)
             .padding(bottom = 8.dp),
     ) {
         Row(
@@ -286,60 +395,54 @@ private fun QuranSettingsContent(
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                             Text(
                                 text = previewArabic,
-                                style = AppType.arabicAyah(settings.fontSize).copy(textDirection = TextDirection.ContentOrRtl),
+                                style = AppType.arabicAyah(previewArabicSize).copy(textDirection = TextDirection.ContentOrRtl),
                                 color = C.textPrimary,
                                 textAlign = TextAlign.Center,
-                                lineHeight = settings.fontSize.textSize * 1.55f,
+                                lineHeight = previewArabicSize * 1.55f,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = previewTranslation,
-                            style = AppType.secondaryText,
+                            style = AppType.bodyText.copy(fontSize = previewTranslationSize),
                             color = C.textBody,
                             textAlign = TextAlign.Center,
+                            lineHeight = previewTranslationSize * 1.5f,
                         )
                     }
                 }
             }
 
             item {
-                Column(modifier = Modifier.padding(horizontal = 15.dp)) {
-                    Text(
-                        text = "ARABIC FONT SIZE",
-                        style = AppType.sectionHeader,
-                        color = C.sectionLabel,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ArabicFontSizeOption.entries.forEach { option ->
-                            val selected = option == settings.fontSize
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) C.primary else C.surface)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) C.primary else C.borderSoft,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
-                                    .clickable { onFontSizeSelected(option) }
-                                    .padding(vertical = 14.dp),
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    style = AppType.secondaryText,
-                                    color = if (selected) C.bg else C.textSecondary,
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .padding(horizontal = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                ThemeSelectionCard(
+                    currentTheme = currentTheme,
+                    onThemeSelected = onThemeSelected,
+                )
+            }
+
+            item {
+                FontSizeSliderCard(
+                    title = "ARABIC FONT SIZE",
+                    subtitle = "Adjust the Arabic ayah text independently.",
+                    value = arabicSliderValue,
+                    onValueChange = { arabicSliderValue = it },
+                    onValueChangeFinished = {
+                        onArabicFontPercentChanged(arabicSliderValue.toInt())
+                    },
+                )
+            }
+
+            item {
+                FontSizeSliderCard(
+                    title = "TRANSLATION FONT SIZE",
+                    subtitle = "Adjust the English translation size separately.",
+                    value = translationSliderValue,
+                    onValueChange = { translationSliderValue = it },
+                    onValueChangeFinished = {
+                        onTranslationFontPercentChanged(translationSliderValue.toInt())
+                    },
+                )
             }
 
             item {
@@ -369,6 +472,12 @@ private fun QuranSettingsContent(
                 )
             }
 
+            if (tajweedDownloadState.isDownloading || tajweedDownloadState.isCacheReady) {
+                item {
+                    TajweedDownloadStatusCard(state = tajweedDownloadState)
+                }
+            }
+
             item {
                 BackupRestoreCard(
                     onExportBackup = onExportBackup,
@@ -379,7 +488,243 @@ private fun QuranSettingsContent(
                 )
             }
 
+            item {
+                CloudSyncCard(
+                    state = cloudSyncState,
+                    onSignOut = onSignOut,
+                    onSyncNow = onSyncNow,
+                    onRestoreFromCloud = onRestoreFromCloud,
+                    onOpenSignIn = onOpenSignIn,
+                )
+            }
+
             item { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSelectionCard(
+    currentTheme: ThemePreference,
+    onThemeSelected: (ThemePreference) -> Unit,
+) {
+    val C = LocalAppColors.current
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp)
+            .clip(shape)
+            .background(C.surface)
+            .border(1.dp, C.borderSoft, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = "THEME",
+            style = AppType.sectionHeader,
+            color = C.sectionLabel,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Choose the app look you want to use across the workspace.",
+            style = AppType.bodyText,
+            color = C.textBody,
+            lineHeight = AppType.bodyText.fontSize * 1.52f,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        ThemePreference.entries.forEachIndexed { index, themePreference ->
+            ThemeOptionRow(
+                themePreference = themePreference,
+                isSelected = currentTheme == themePreference,
+                onClick = { onThemeSelected(themePreference) },
+            )
+            if (index != ThemePreference.entries.lastIndex) {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeOptionRow(
+    themePreference: ThemePreference,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    val shape = RoundedCornerShape(14.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (isSelected) C.primaryDim else C.surfaceRaised)
+            .border(1.dp, if (isSelected) C.primaryBorder else C.borderSoft, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = themePreference.label,
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = when (themePreference) {
+                    ThemePreference.LIGHT -> "A bright reading workspace with white cards."
+                    ThemePreference.DEEP_OCEAN -> "The original deep blue dark theme."
+                    ThemePreference.TRUE_DARK -> "A neutral black dark theme with softer blue accents."
+                },
+                style = AppType.secondaryText,
+                color = C.textSecondary,
+            )
+        }
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(C.primaryDim)
+                    .border(1.dp, C.primaryBorder, RoundedCornerShape(99.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "Selected theme",
+                    tint = C.primaryText,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontSizeSliderCard(
+    title: String,
+    subtitle: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    val shape = RoundedCornerShape(16.dp)
+    val percentLabel = "${value.roundToStep()}%"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp)
+            .clip(shape)
+            .background(C.surface)
+            .border(1.dp, C.borderSoft, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = AppType.sectionHeader,
+                color = C.sectionLabel,
+            )
+            Text(
+                text = percentLabel,
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = AppType.bodyText,
+            color = C.textBody,
+            lineHeight = AppType.bodyText.fontSize * 1.5f,
+        )
+        Spacer(Modifier.height(10.dp))
+        Slider(
+            value = value,
+            onValueChange = { onValueChange(it.roundToStep().toFloat()) },
+            valueRange = 70f..140f,
+            steps = 13,
+            onValueChangeFinished = onValueChangeFinished,
+            colors = SliderDefaults.colors(
+                thumbColor = C.primary,
+                activeTrackColor = C.primary,
+                inactiveTrackColor = C.borderMid,
+                activeTickColor = C.primary,
+                inactiveTickColor = C.borderSoft,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun TajweedDownloadStatusCard(state: TajweedDownloadUiState) {
+    val C = LocalAppColors.current
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp)
+            .clip(shape)
+            .background(C.surface)
+            .border(1.dp, C.borderSoft, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = "TAJWEED DATA",
+            style = AppType.sectionHeader,
+            color = C.sectionLabel,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (state.isCacheReady) {
+                "Downloaded. Tajweed is ready for a smoother reading experience."
+            } else {
+                "Downloading tajweed data for the whole Quran."
+            },
+            style = AppType.bodyText,
+            color = C.textBody,
+            lineHeight = AppType.bodyText.fontSize * 1.5f,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(
+                progress = {
+                    if (state.isCacheReady) 1f else state.progressPercent.coerceIn(0, 100) / 100f
+                },
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 3.dp,
+                color = C.primary,
+                trackColor = C.progressTrack,
+            )
+            Column {
+                Text(
+                    text = if (state.isCacheReady) "100%" else "${state.progressPercent}%",
+                    style = AppType.cardSubtitle,
+                    color = C.textPrimary,
+                )
+                if (state.totalCount > 0) {
+                    Text(
+                        text = "${state.downloadedCount.coerceAtMost(state.totalCount)} of ${state.totalCount} ayahs",
+                        style = AppType.smallText,
+                        color = C.textMuted,
+                    )
+                }
+            }
         }
     }
 }
@@ -405,7 +750,7 @@ private fun BackupRestoreCard(
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Text(
-            text = "BACKUP & RESTORE",
+            text = "MANUAL BACKUP & RESTORE",
             style = AppType.sectionHeader,
             color = C.sectionLabel,
         )
@@ -450,6 +795,136 @@ private fun BackupRestoreCard(
                     style = AppType.bodyText,
                     color = if (statusIsError) C.rose else C.primaryText,
                     lineHeight = AppType.bodyText.fontSize * 1.45f,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncCard(
+    state: SupabaseSyncUiState,
+    onSignOut: () -> Unit,
+    onSyncNow: () -> Unit,
+    onRestoreFromCloud: () -> Unit,
+    onOpenSignIn: () -> Unit,
+) {
+    val C = LocalAppColors.current
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp)
+            .clip(shape)
+            .background(C.surface)
+            .border(1.dp, C.borderSoft, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = "CLOUD SYNC",
+            style = AppType.sectionHeader,
+            color = C.sectionLabel,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (state.session == null) {
+                "Sign in to back up your study data to Supabase and restore it on another device."
+            } else {
+                "Your study data can sync to your Supabase account automatically and be restored later."
+            },
+            style = AppType.bodyText,
+            color = C.textBody,
+            lineHeight = AppType.bodyText.fontSize * 1.52f,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        if (state.session != null) {
+            Text(
+                text = state.session.email,
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = state.lastSyncAt?.let { "Last cloud sync completed." } ?: "Signed in. Ready to sync.",
+                style = AppType.secondaryText,
+                color = C.textSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton(
+                    label = if (state.isBusy) state.busyLabel ?: "Syncing..." else "Sync Now",
+                    variant = BtnVariant.Filled,
+                    small = true,
+                    onClick = onSyncNow,
+                )
+                AppButton(
+                    label = "Restore Cloud",
+                    variant = BtnVariant.Ghost,
+                    small = true,
+                    onClick = onRestoreFromCloud,
+                )
+                AppButton(
+                    label = "Sign Out",
+                    variant = BtnVariant.Ghost,
+                    small = true,
+                    onClick = onSignOut,
+                )
+            }
+        } else {
+            Text(
+                text = "Not signed in.",
+                style = AppType.cardSubtitle,
+                color = C.textPrimary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Open the auth screen when you're ready, then come back here to sync or restore.",
+                style = AppType.secondaryText,
+                color = C.textSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton(
+                    label = "Sync Now",
+                    variant = BtnVariant.Filled,
+                    small = true,
+                    onClick = onSyncNow,
+                )
+                AppButton(
+                    label = "Restore Cloud",
+                    variant = BtnVariant.Ghost,
+                    small = true,
+                    onClick = onRestoreFromCloud,
+                )
+                AppButton(
+                    label = "Sign In",
+                    variant = BtnVariant.Ghost,
+                    small = true,
+                    onClick = onOpenSignIn,
+                )
+            }
+        }
+
+        state.statusMessage?.let { message ->
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (state.statusIsError) C.roseDim else C.primaryDim)
+                    .border(
+                        1.dp,
+                        if (state.statusIsError) C.rose.copy(alpha = 0.28f) else C.primaryBorder,
+                        RoundedCornerShape(12.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message,
+                    style = AppType.bodyText,
+                    color = if (state.statusIsError) C.rose else C.primaryText,
                 )
             }
         }
@@ -554,4 +1029,8 @@ private fun SettingsActionCard(
 private fun defaultBackupFileName(): String {
     val formatter = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US)
     return "quran_study_backup_${formatter.format(Date())}.json"
+}
+
+private fun Float.roundToStep(step: Int = 5): Int {
+    return ((this / step).roundToInt() * step).coerceIn(70, 140)
 }

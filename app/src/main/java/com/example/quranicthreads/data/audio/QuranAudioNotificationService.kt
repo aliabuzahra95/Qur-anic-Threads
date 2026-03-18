@@ -22,18 +22,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class QuranAudioNotificationService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var playbackObserverJob: Job? = null
+    private var pendingStopJob: Job? = null
     private var currentTitle: String = "Qur'an audio"
     private var currentSubtitle: String = "Playback active"
     private lateinit var mediaSession: MediaSessionCompat
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
         mediaSession = MediaSessionCompat(this, "QuranAudioSession").apply {
             isActive = true
@@ -51,21 +54,23 @@ class QuranAudioNotificationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        currentTitle = intent?.getStringExtra(EXTRA_TITLE) ?: currentTitle
+        currentSubtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: currentSubtitle
+        startForeground(NOTIFICATION_ID, buildNotification(QuranAudioPlayerRegistry.player?.isPlaying() == true))
+
         when (intent?.action) {
             ACTION_TOGGLE -> handleTogglePlayback()
             ACTION_PREVIOUS -> handlePrevious()
             ACTION_NEXT -> handleNext()
             ACTION_STOP -> handleStopPlayback()
-            else -> {
-                currentTitle = intent?.getStringExtra(EXTRA_TITLE) ?: currentTitle
-                currentSubtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: currentSubtitle
-                refreshNotification()
-            }
+            else -> refreshNotification()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
+        pendingStopJob?.cancel()
         playbackObserverJob?.cancel()
         mediaSession.release()
         serviceScope.cancel()
@@ -79,10 +84,17 @@ class QuranAudioNotificationService : Service() {
         playbackObserverJob = serviceScope.launch {
             QuranAudioPlayerRegistry.player?.playbackState?.collectLatest {
                 if (!it.hasActiveMedia) {
-                    mediaSession.isActive = false
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    pendingStopJob?.cancel()
+                    pendingStopJob = serviceScope.launch {
+                        delay(SERVICE_STOP_GRACE_PERIOD_MS)
+                        if (QuranAudioPlayerRegistry.player?.hasActiveMedia() != true) {
+                            mediaSession.isActive = false
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
+                    }
                 } else {
+                    pendingStopJob?.cancel()
                     mediaSession.isActive = true
                     refreshNotification()
                 }
@@ -246,13 +258,24 @@ class QuranAudioNotificationService : Service() {
         private const val ACTION_STOP = "com.example.quranicthreads.audio.STOP"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SUBTITLE = "subtitle"
+        private const val SERVICE_STOP_GRACE_PERIOD_MS = 1500L
+        @Volatile
+        private var isRunning: Boolean = false
 
         fun startOrUpdate(context: Context, title: String, subtitle: String) {
             val intent = Intent(context, QuranAudioNotificationService::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
             }
-            ContextCompat.startForegroundService(context, intent)
+            if (isRunning) {
+                context.startService(intent)
+            } else {
+                runCatching {
+                    context.startService(intent)
+                }.getOrElse {
+                    ContextCompat.startForegroundService(context, intent)
+                }
+            }
         }
 
         fun stop(context: Context) {
